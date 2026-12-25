@@ -326,7 +326,7 @@ func Control(action string) error {
 	defer m.Disconnect()
 	s, err := m.OpenService(Name)
 	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) && action == "uninstall" {
-		return errors.Join(removeIfExists(d.Executable), removeIfExists(filepath.Join(root(), "deployment.json")))
+		return removeInstalled(d, filepath.Join(root(), "deployment.json"), removeFirewallRule)
 	}
 	if err != nil {
 		return err
@@ -418,8 +418,7 @@ func Control(action string) error {
 func controlTask(d Deployment, action string) error {
 	if !taskExists() {
 		if action == "uninstall" {
-			removeFirewallRule(d.Executable)
-			return errors.Join(removeIfExists(d.Executable), removeIfExists(filepath.Join(root(), "deployment.json")))
+			return removeInstalled(d, filepath.Join(root(), "deployment.json"), removeFirewallRule)
 		}
 		return errors.New("the wslpp scheduled task is missing; run uninstall, then install")
 	}
@@ -440,8 +439,7 @@ func controlTask(d Deployment, action string) error {
 		if err := schtasks("/Delete", "/TN", Name, "/F"); err != nil {
 			return err
 		}
-		removeFirewallRule(d.Executable)
-		return errors.Join(removeIfExists(d.Executable), removeIfExists(filepath.Join(root(), "deployment.json")))
+		return removeInstalled(d, filepath.Join(root(), "deployment.json"), removeFirewallRule)
 	case "update":
 		return updateDeployment(d, func() error { return stopTask(d) }, func() error { return startTask(d) })
 	default:
@@ -478,11 +476,4 @@ func updateDeployment(d Deployment, stop, start func() error) error {
 		cleanup: func() { os.Remove(d.Executable + ".bak") },
 		healthy: func() error { return healthy(d.Listen, 10*time.Second) },
 	})
-}
-func removeIfExists(path string) error {
-	err := os.Remove(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	return err
 }
