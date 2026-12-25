@@ -248,7 +248,7 @@ func Install(o InstallOptions) (result error) {
 				return
 			}
 		}
-		result = errors.Join(result, removeIfExists(dest), removeIfExists(metadata))
+		result = errors.Join(result, removeInstalled(d, metadata, removeFirewallRule))
 	}()
 	encoded, _ := json.MarshalIndent(d, "", "  ")
 	if err := atomicfile.Write(metadata, encoded, 0600); err != nil {
@@ -400,14 +400,12 @@ func Control(action string) error {
 		if err != nil {
 			return err
 		}
-		if err := service.Uninstall(); err != nil {
+		// An earlier uninstall leaves the service marked for deletion while
+		// another program, such as services.msc, holds it open.
+		if err := service.Uninstall(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
 			return err
 		}
-		removeFirewallRule(d.Executable)
-		if err := os.Remove(d.Executable); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-		return os.Remove(filepath.Join(root(), "deployment.json"))
+		return removeInstalled(d, filepath.Join(root(), "deployment.json"), removeFirewallRule)
 	case "update":
 		return updateDeployment(d, stop, start)
 	default:
