@@ -1,3 +1,8 @@
 allowBuilds:
   esbuild: true
   vue-demi: true
+overrides:
+  # workbox-build 7.4.1 (latest) still asks for glob ^11, whose minimatch 10 is
+  # affected by GHSA-c859-jr93-m5j4. glob 14 is the first major on minimatch 11.
+  # Drop this once workbox-build moves to glob 14 or later.
+  'workbox-build>glob': ^14.0.9
