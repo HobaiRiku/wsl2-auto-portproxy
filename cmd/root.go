@@ -25,6 +25,7 @@ import (
 	buildinfo "github.com/HobaiRiku/wsl2-auto-portproxy/internal/version"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/windowsservice"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/config"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/proxy"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/service"
 	"github.com/spf13/cobra"
 )
@@ -171,13 +172,18 @@ func Execute(version string) error {
 		for _, p := range state.Ports {
 			ports = append(ports, fmt.Sprintf("%s/%d", p.Type, p.Port))
 		}
+		ipv6 := "available"
+		if err := proxy.CheckIPv6(); err != nil {
+			ipv6 = "unavailable: " + err.Error()
+		}
 		body, err := json.Marshal(struct {
 			Account string           `json:"account"`
 			SID     string           `json:"sid"`
 			Distros []service.Distro `json:"distros"`
 			WSL     service.Snapshot `json:"wsl"`
 			Ports   []string         `json:"ports"`
-		}{current.Username, current.Uid, distros, state, ports})
+			IPv6    string           `json:"windowsIPv6"`
+		}{current.Username, current.Uid, distros, state, ports, ipv6})
 		if err != nil {
 			return err
 		}

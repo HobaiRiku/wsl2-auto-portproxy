@@ -15,7 +15,7 @@ export interface ProxyStatus {
 export interface Discovered {
   protocol: 'tcp' | 'udp'
   port: number
-  decision: 'forwarded' | 'blocked' | 'ignored' | 'udp-disabled' | 'not-predefined' | 'conflict' | 'not-listening'
+  decision: 'forwarded' | 'partial' | 'blocked' | 'ignored' | 'udp-disabled' | 'not-predefined' | 'conflict' | 'not-listening'
   local?: number[]
 }
 export interface Status {

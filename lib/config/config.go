@@ -20,7 +20,7 @@ type Config struct {
 	Predefined     PredefinedPorts `json:"predefined"`
 	Ignore         IgnorePorts     `json:"ignore"`
 	Allowlist      AllowlistRules  `json:"allowlist"`
-	ListenAddress  string          `json:"listenAddress,omitempty"`
+	ListenAddress  ListenAddresses `json:"listenAddress,omitempty"`
 	UDPEnabled     bool            `json:"udpEnabled"`
 	MaxConnections int             `json:"maxConnections,omitempty"`
 	UDPIdleSeconds int             `json:"udpIdleSeconds,omitempty"`
@@ -60,6 +60,92 @@ func (p *PortProxy) UnmarshalJSON(data []byte) error {
 	}
 	*p = PortProxy{Local: local, Remote: remote}
 	return nil
+}
+
+// ListenAddresses are the Windows IPs every forwarded port is opened on. JSON
+// accepts one address or a list. Each address gets a socket of its own family;
+// empty means 0.0.0.0.
+//
+// The single string "::" has always opened a dual-stack socket, so it still
+// means both wildcards. In a list "::" is IPv6 only, and decoding rewrites the
+// string form to a list so the stored config states what is opened.
+type ListenAddresses []string
+
+const ipv4Any, ipv6Any = "0.0.0.0", "::"
+
+func (l *ListenAddresses) UnmarshalJSON(data []byte) error {
+	var single string
+	if json.Unmarshal(data, &single) == nil { // also null, which leaves ""
+		*l = nil
+		if single == "" {
+			return nil
+		}
+		out, err := normalizeListen([]string{single})
+		if err != nil {
+			return err
+		}
+		if out[0] == ipv6Any {
+			out = ListenAddresses{ipv4Any, ipv6Any}
+		}
+		*l = out
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return fmt.Errorf("listenAddress must be an IP address or a list of IP addresses")
+	}
+	if len(list) == 0 {
+		return fmt.Errorf("listenAddress list is empty; remove the field to use %s", ipv4Any)
+	}
+	out, err := normalizeListen(list)
+	if err != nil {
+		return err
+	}
+	*l = out
+	return nil
+}
+func (l ListenAddresses) MarshalJSON() ([]byte, error) {
+	if len(l) == 0 {
+		return []byte(`""`), nil
+	}
+	if len(l) == 1 && l[0] != ipv6Any {
+		return json.Marshal(l[0])
+	}
+	return json.Marshal([]string(l))
+}
+
+// Hosts returns the addresses to open, applying the default.
+func (l ListenAddresses) Hosts() []string {
+	if len(l) == 0 {
+		return []string{ipv4Any}
+	}
+	return l
+}
+func normalizeListen(list []string) (ListenAddresses, error) {
+	out := make(ListenAddresses, 0, len(list))
+	seen := map[string]bool{}
+	families := map[bool]int{}
+	for _, entry := range list {
+		ip := net.ParseIP(entry)
+		if ip == nil {
+			return nil, fmt.Errorf("listenAddress: %q must be an IP address without a port or %%zone", entry)
+		}
+		host := ip.String()
+		if seen[host] {
+			return nil, fmt.Errorf("listenAddress: duplicate address %s", host)
+		}
+		seen[host] = true
+		families[ip.To4() != nil]++
+		out = append(out, host)
+	}
+	// A wildcard already covers its family. Binding a specific address beside
+	// it depends on the OS and would only split the traffic.
+	for _, any := range []string{ipv4Any, ipv6Any} {
+		if seen[any] && families[any == ipv4Any] > 1 {
+			return nil, fmt.Errorf("listenAddress: %s already includes the other addresses of its family", any)
+		}
+	}
+	return out, nil
 }
 func validPort(port int64) bool { return port > 0 && port <= 65535 }
 
@@ -129,6 +215,11 @@ func formatRules(rules map[int64][]*net.IPNet) map[string][]string {
 }
 func parseIPOrCIDR(s string) (*net.IPNet, error) {
 	s = strings.TrimSpace(s)
+	// Zones name an interface on one PC and may change. Ignoring one silently
+	// would allow more than the rule says.
+	if strings.Contains(s, "%") {
+		return nil, fmt.Errorf("invalid IP %q: write it without the %%zone; it then matches on every interface", s)
+	}
 	if strings.Contains(s, "/") {
 		_, n, err := net.ParseCIDR(s)
 		if err != nil {
@@ -221,8 +312,8 @@ func (c Config) Validate() error {
 	if strings.TrimSpace(c.Distro) != c.Distro || strings.IndexFunc(c.Distro, unicode.IsControl) >= 0 {
 		return fmt.Errorf("distro must be a WSL distribution name")
 	}
-	if c.ListenAddress != "" && net.ParseIP(c.ListenAddress) == nil {
-		return fmt.Errorf("listenAddress must be an IP address")
+	if _, err := normalizeListen(c.ListenAddress); err != nil {
+		return err
 	}
 	if c.MaxConnections < 0 || c.MaxConnections > 1024 {
 		return fmt.Errorf("maxConnections must be 0 (default) or 1..1024")

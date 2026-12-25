@@ -26,9 +26,11 @@ const emptyPortsMessage = computed(() => {
   if (mode && mode !== 'nat' && mode !== 'unknown') return t('ports.emptyMode', { mode })
   return t('ports.emptyNone')
 })
+// One Windows port has a row per listen address; count it once.
+const countPorts = (state: string) => new Set(rows.value.filter((row) => row.state === state).map((row) => `${row.protocol}/${row.listen.split(':').pop()}`)).size
 const label = (state: string) => t(`state.${state}`)
 const decisionTypes: Record<string, 'success' | 'default' | 'warning'> = {
-  forwarded: 'success', blocked: 'warning', ignored: 'default', 'udp-disabled': 'default', 'not-predefined': 'default', conflict: 'warning', 'not-listening': 'warning'
+  forwarded: 'success', partial: 'warning', blocked: 'warning', ignored: 'default', 'udp-disabled': 'default', 'not-predefined': 'default', conflict: 'warning', 'not-listening': 'warning'
 }
 const discovered = computed(() => service.status?.discovered || [])
 const emptyDiscoveredMessage = computed(() => {
@@ -91,7 +93,7 @@ onUnmounted(() => { clearInterval(timer); clearInterval(clock) })
           <div class="summary">
             <NCard :title="t('overview.distro')"><strong class="value">{{ service.status?.wsl.distro || t('overview.waiting') }}</strong><p>{{ label(service.status?.wsl.state || 'unknown') }}</p></NCard>
             <NCard :title="t('overview.network')"><strong class="value">{{ service.status?.wsl.networkMode || '—' }}</strong><p>{{ service.status?.wsl.ip || t('overview.noTarget') }}</p></NCard>
-            <NCard :title="t('overview.listening')"><strong class="value">{{ rows.filter(row => row.state === 'active').length }}</strong><p>{{ t('overview.blockedCount', { n: rows.filter(row => row.state === 'blocked').length }) }}</p></NCard>
+            <NCard :title="t('overview.listening')"><strong class="value">{{ countPorts('active') }}</strong><p>{{ t('overview.blockedCount', { n: countPorts('blocked') }) }}</p></NCard>
           </div>
           <NCard>
             <template #header>{{ t('overview.discovered') }} <NTooltip><template #trigger><span class="hint">?</span></template>{{ t('overview.discoveredHint') }}</NTooltip></template>
@@ -104,7 +106,7 @@ onUnmounted(() => { clearInterval(timer); clearInterval(clock) })
         <section v-else-if="tab === 'ports'">
           <div class="page-title"><div><h1>{{ t('ports.title') }}</h1><p>{{ t('ports.description') }}</p></div><NButton @click="selectTab('config')">{{ t('ports.editRules') }}</NButton></div>
           <div class="table-wrap"><table><thead><tr><th>{{ t('ports.protocol') }}</th><th>Windows</th><th>{{ t('ports.target') }}</th><th>{{ t('ports.state') }}</th><th>{{ t('ports.sessions') }}</th></tr></thead><tbody>
-            <tr v-for="row in rows" :key="row.id" :class="{ selected: selected === row.id }"><td>{{ row.protocol.toUpperCase() }}</td><td><button class="row-select" @click="selected = selected === row.id ? '' : row.id">{{ row.listen }}</button></td><td>{{ row.target }}</td><td><NTag :type="row.state === 'active' ? 'success' : 'warning'" size="small" :bordered="false">{{ label(row.state) }}</NTag></td><td>{{ row.activeConnections }}</td></tr>
+            <tr v-for="row in rows" :key="row.id" :class="{ selected: selected === row.id }"><td>{{ row.protocol.toUpperCase() }}</td><td><button class="row-select" @click="selected = selected === row.id ? '' : row.id">{{ row.listen }}</button></td><td>{{ row.target }}</td><td><NTag :type="row.state === 'active' ? 'success' : 'warning'" size="small" :bordered="false">{{ label(row.state) }}</NTag><div v-if="row.error && row.state === 'blocked'" class="error reason">{{ row.error }}</div></td><td>{{ row.activeConnections }}</td></tr>
             <tr v-if="!rows.length"><td colspan="5" class="empty">{{ emptyPortsMessage }}</td></tr>
           </tbody></table></div>
           <NCard v-for="row in rows.filter(row => row.id === selected)" :key="row.id" :title="t('ports.details')" class="details"><p>{{ row.listen }} → {{ row.target }}</p><p>{{ t('ports.traffic', { in: row.bytesIn, out: row.bytesOut, dropped: row.dropped }) }}</p><p v-if="row.error" class="error">{{ row.error }}</p></NCard>

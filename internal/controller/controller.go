@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -53,7 +54,7 @@ type Status struct {
 type Discovered struct {
 	Protocol string  `json:"protocol"`
 	Port     int64   `json:"port"`
-	Decision string  `json:"decision"` // forwarded, blocked, ignored, udp-disabled, not-predefined, conflict, not-listening
+	Decision string  `json:"decision"` // forwarded, partial, blocked, ignored, udp-disabled, not-predefined, conflict, not-listening
 	Local    []int64 `json:"local,omitempty"`
 }
 type resource struct {
@@ -82,10 +83,9 @@ func New(r *registry.Registry, s Scanner, logger *slog.Logger, managementPort in
 }
 func Plan(c config.Config, s service.Snapshot) []Route {
 	out := map[string]Route{}
-	host := c.ListenAddress
-	if host == "" {
-		host = "0.0.0.0"
-	}
+	// Each listen address is its own route, so IPv4 and IPv6 bind, fail and
+	// retry separately.
+	hosts := c.ListenAddress.Hosts()
 	ignored := func(protocol string, port int64) bool {
 		ports := c.Ignore.Tcp
 		if protocol == "udp" {
@@ -98,7 +98,7 @@ func Plan(c config.Config, s service.Snapshot) []Route {
 		}
 		return false
 	}
-	route := func(p service.Port, local int64) Route {
+	route := func(host string, p service.Port, local int64) Route {
 		return Route{Distro: s.Distro, Protocol: p.Type, Listen: net.JoinHostPort(host, strconv.FormatInt(local, 10)), Target: net.JoinHostPort(s.IP, strconv.FormatInt(p.Port, 10)), Host: host, Remote: p.Port, Local: local, Max: c.MaxConnections, Idle: time.Duration(c.UDPIdleSeconds) * time.Second}
 	}
 	// Explicit mappings take precedence over auto-discovered same-number ports.
@@ -112,8 +112,10 @@ func Plan(c config.Config, s service.Snapshot) []Route {
 		}
 		for _, m := range mappings {
 			if m.Remote == p.Port {
-				r := route(p, m.Local)
-				out[r.ID()] = r
+				for _, host := range hosts {
+					r := route(host, p, m.Local)
+					out[r.ID()] = r
+				}
 			}
 		}
 	}
@@ -135,9 +137,11 @@ func Plan(c config.Config, s service.Snapshot) []Route {
 			if mapped {
 				continue
 			}
-			r := route(p, p.Port)
-			if _, exists := out[r.ID()]; !exists {
-				out[r.ID()] = r
+			for _, host := range hosts {
+				r := route(host, p, p.Port)
+				if _, exists := out[r.ID()]; !exists {
+					out[r.ID()] = r
+				}
 			}
 		}
 	}
@@ -178,7 +182,8 @@ func Explain(c config.Config, s service.Snapshot) []Discovered {
 				d.Local = append(d.Local, r.Local)
 			}
 		}
-		sort.Slice(d.Local, func(i, j int) bool { return d.Local[i] < d.Local[j] })
+		slices.Sort(d.Local)
+		d.Local = slices.Compact(d.Local) // one entry per listen address
 		mapped := false
 		for _, m := range mappings {
 			mapped = mapped || m.Remote == p.Port
@@ -309,6 +314,10 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 		p := &proxy.Proxy{Type: route.Protocol, Port: route.Remote, ProxyPort: route.Local, WslIp: s.IP, ListenHost: route.Host, MaxConnections: route.Max, UDPIdleTimeout: route.Idle}
 		p.SetPolicy(nets, restricted)
 		if err := p.StartContext(ctx); err != nil {
+			// Retries repeat for as long as IPv6 is missing; log each cause once.
+			if entry.err != err.Error() {
+				c.logger.Warn("proxy blocked", "listen", route.Listen, "protocol", route.Protocol, "error", err)
+			}
 			entry.err = err.Error()
 			if entry.backoff == 0 {
 				entry.backoff = time.Second
@@ -319,7 +328,6 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 				entry.backoff = 30 * time.Second
 			}
 			entry.retry = now.Add(entry.backoff)
-			c.logger.Warn("proxy blocked", "listen", route.Listen, "protocol", route.Protocol, "error", err)
 			continue
 		}
 		entry.proxy = p
@@ -358,24 +366,31 @@ func (c *Controller) Status() Status {
 		out.Proxies = append(out.Proxies, ProxyStatus{ID: id, Protocol: entry.route.Protocol, Listen: entry.route.Listen, Target: entry.route.Target, State: state, Stats: stats})
 	}
 	sort.Slice(out.Proxies, func(i, j int) bool { return out.Proxies[i].ID < out.Proxies[j].ID })
-	// A planned route only counts as forwarded once some Windows port is bound.
-	active := map[string]bool{}
+	// A planned route only counts as forwarded once some Windows port is bound,
+	// and as partial while that port is missing on another listen address.
+	active, inactive := map[string]bool{}, map[string]bool{}
 	for _, p := range out.Proxies {
+		_, port, _ := net.SplitHostPort(p.Listen)
+		target := inactive
 		if p.State == "active" || p.State == "stale" {
-			_, port, _ := net.SplitHostPort(p.Listen)
-			active[p.Protocol+"/"+port] = true
+			target = active
 		}
+		target[p.Protocol+"/"+port] = true
 	}
 	for i, d := range out.Discovered {
 		if d.Decision != "forwarded" {
 			continue
 		}
-		bound := false
+		bound, partial := false, false
 		for _, local := range d.Local {
-			bound = bound || active[d.Protocol+"/"+strconv.FormatInt(local, 10)]
+			key := d.Protocol + "/" + strconv.FormatInt(local, 10)
+			bound = bound || active[key]
+			partial = partial || active[key] && inactive[key]
 		}
 		if !bound {
 			out.Discovered[i].Decision = "blocked"
+		} else if partial {
+			out.Discovered[i].Decision = "partial"
 		}
 	}
 	return out

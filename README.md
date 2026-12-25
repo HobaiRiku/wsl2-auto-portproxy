@@ -117,11 +117,11 @@ Every field is optional. For example:
 | `predefined` | Port mappings, written as `"windows:wsl"`. `"666:22"` forwards Windows port 666 to WSL port 22. Ports without a mapping keep the same number. |
 | `onlyPredefined` | If `true`, forward only the ports in `predefined`. Default: `false`. |
 | `ignore` | **WSL** ports that are never forwarded, even if they are in `predefined`. |
-| `allowlist` | IPs or CIDR ranges allowed to connect, by **Windows** port (`666` in the example, not `22`). Ports not listed are open to everyone, and an empty list allows only this PC. This PC can always connect through loopback. |
+| `allowlist` | IPs or CIDR ranges allowed to connect, by **Windows** port (`666` in the example, not `22`). Ports not listed are open to everyone, and an empty list allows only this PC. This PC can always connect through loopback. IPv4 and IPv6 are matched separately: a list with only IPv4 entries blocks all other IPv6 clients. Write IPv6 link-local addresses without the `%zone`. |
 | `udpEnabled` | If `true`, also forward UDP. Default: `false`. |
 | `distro` | WSL distribution to watch, such as `"Ubuntu"`. Default: the WSL default distribution. |
-| `listenAddress` | Windows IP address to listen on. Default: `0.0.0.0` (all IPv4 interfaces). |
-| `maxConnections` | Maximum simultaneous connections per port, 1–1024. Default: 128. |
+| `listenAddress` | Windows IP address to listen on, or a list of them. Default: `0.0.0.0` (all IPv4 interfaces). Use `["0.0.0.0", "::"]` to add all IPv6 interfaces, and read [Security](#security) first. In a list, `"::"` is IPv6 only; the single string `"::"` means both, as in earlier versions. |
+| `maxConnections` | Maximum simultaneous connections per port and listen address, 1–1024. Default: 128. |
 | `udpIdleSeconds` | Seconds before an idle UDP session is closed, 1–86400. Default: 60. |
 
 `predefined`, `ignore` and `allowlist` each accept `tcp` and `udp`.
@@ -137,6 +137,10 @@ When the distribution is stopped, wslpp closes its ports and waits. It does not 
 ## Security
 
 Forwarded ports listen on all IPv4 interfaces by default, and the firewall rule added by `install` applies to public networks too. Anyone who can reach your PC can reach those services. Limit access with `allowlist`, `listenAddress` or `onlyPredefined`, and don't expose ports to the internet unless you mean to.
+
+IPv6 is off by default because IPv6 addresses are often reachable from the internet, with no router NAT in between. Before adding `"::"` to `listenAddress`, add an `allowlist` entry for each forwarded port, or make sure your router blocks inbound IPv6. The firewall rule added by `install` allows IPv6 as well.
+
+IPv4 and IPv6 are opened separately. If one is taken by another program, or this PC has no IPv6, the other keeps working, and the web interface and `wslpp status` show the reason.
 
 ## Do you need wslpp?
 

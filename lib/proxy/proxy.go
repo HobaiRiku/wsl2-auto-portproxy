@@ -37,6 +37,8 @@ type run struct {
 	closed     bool
 	listener   net.Listener
 	packet     *net.UDPConn
+	ipv6       bool
+	pktinfo    bool // packet reports and accepts the local address per datagram
 	target     string
 	limit      int
 	idle       time.Duration
@@ -55,6 +57,7 @@ type session struct {
 	client   net.Conn
 	upstream net.Conn
 	peer     net.Addr
+	local    pktinfo // address the client sent to, when known
 	key      string
 	last     time.Time
 	queue    chan []byte
@@ -136,18 +139,25 @@ func (p *Proxy) StartContext(parent context.Context) error {
 		r.timeout = 5 * time.Second
 	}
 	address := net.JoinHostPort(host, strconv.FormatInt(p.ProxyPort, 10))
-	// An IPv4 host must not open a dual-stack [::] socket: on Windows that
-	// bind succeeds beside another program's 0.0.0.0 listener and silently
-	// loses its traffic instead of reporting the port as blocked.
-	network := p.Type
-	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
-		network += "4"
+	// Every socket serves one IP family. Go opens a dual-stack [::] socket for
+	// "tcp"/"udp": on Windows that bind succeeds beside another program's
+	// 0.0.0.0 listener and silently loses its traffic instead of reporting the
+	// port as blocked. "tcp6"/"udp6" set IPV6_V6ONLY.
+	ip := net.ParseIP(host)
+	if ip == nil {
+		cancel()
+		return errors.New("listen address must be an IP address")
+	}
+	r.ipv6 = ip.To4() == nil
+	network := p.Type + "4"
+	if r.ipv6 {
+		network = p.Type + "6"
 	}
 	if p.Type == "tcp" {
 		ln, err := net.Listen(network, address)
 		if err != nil {
 			cancel()
-			return err
+			return listenError(ip, err)
 		}
 		r.listener = ln
 	} else {
@@ -159,8 +169,11 @@ func (p *Proxy) StartContext(parent context.Context) error {
 		conn, err := net.ListenUDP(network, addr)
 		if err != nil {
 			cancel()
-			return err
+			return listenError(ip, err)
 		}
+		// IPv6 interfaces usually have several addresses, so a reply from a
+		// wildcard socket must name the one the client used.
+		r.pktinfo = r.ipv6 && ip.IsUnspecified() && enablePktinfo(conn) == nil
 		r.packet = conn
 	}
 	p.run = r
@@ -172,6 +185,28 @@ func (p *Proxy) StartContext(parent context.Context) error {
 	}
 	context.AfterFunc(ctx, r.shutdown)
 	return nil
+}
+
+// CheckIPv6 reports whether this PC can open IPv6 sockets. It binds loopback
+// only, so it neither exposes a port nor triggers a firewall prompt.
+func CheckIPv6() error {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		return err
+	}
+	return ln.Close()
+}
+
+// listenError explains bind failures that are not a port conflict.
+func listenError(ip net.IP, err error) error {
+	noFamily, noAddress := errors.Is(err, errNoFamily), errors.Is(err, errNoAddress)
+	if noFamily && ip.To4() == nil || noAddress && ip.Equal(net.IPv6unspecified) {
+		return fmt.Errorf("IPv6 is not available on this PC: %w", err)
+	}
+	if noAddress {
+		return fmt.Errorf("%s is not an address of this PC: %w", ip, err)
+	}
+	return err
 }
 func (p *Proxy) Stop() error {
 	p.op.Lock()
@@ -239,6 +274,11 @@ func (p *Proxy) SetPolicy(nets []*net.IPNet, restricted bool) {
 	}
 }
 func (r *run) allowed(peer net.Addr) bool {
+	// An IPv6-only socket never has IPv4 clients. A mapped source there is
+	// forged and must not match IPv4 or loopback rules.
+	if r.ipv6 && peerIP(peer).To4() != nil {
+		return false
+	}
 	return allowedBy(r.policy, r.restricted, peer)
 }
 func (r *run) shutdown() {

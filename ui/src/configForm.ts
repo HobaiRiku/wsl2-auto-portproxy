@@ -10,7 +10,7 @@ export interface AllowRule { protocol: Protocol; port: number | null; sources: s
 export interface ConfigForm {
   schemaVersion?: number
   distro: string
-  listenAddress: string
+  listenAddress: string[]
   onlyPredefined: boolean
   udpEnabled: boolean
   mappings: Mapping[]
@@ -25,6 +25,17 @@ type JSONObject = Record<string, unknown>
 const isObject = (v: unknown): v is JSONObject => !!v && typeof v === 'object' && !Array.isArray(v)
 const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 const both = (v: unknown) => (isObject(v) ? v : {})
+
+// The server's default, shown explicitly so that adding :: does not silently
+// replace IPv4.
+const defaultListen = '0.0.0.0'
+// Mirrors the server: the string "::" means both families, in a list it is IPv6 only.
+function listenList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String)
+  if (typeof value !== 'string' || !value) return [defaultListen]
+  return value === '::' ? [defaultListen, '::'] : [value]
+}
+export const isIPv6 = (address: string) => address.includes(':') && !/^::ffff:[\d.]+$/i.test(address.trim())
 
 export function fromConfig(config: unknown, t: Translate): ConfigForm {
   if (!isObject(config)) throw new Error(t('config.notObject'))
@@ -47,7 +58,7 @@ export function fromConfig(config: unknown, t: Translate): ConfigForm {
   return {
     schemaVersion: typeof config.schemaVersion === 'number' ? config.schemaVersion : undefined,
     distro: typeof config.distro === 'string' ? config.distro : '',
-    listenAddress: typeof config.listenAddress === 'string' ? config.listenAddress : '',
+    listenAddress: listenList(config.listenAddress),
     onlyPredefined: config.onlyPredefined === true,
     udpEnabled: config.udpEnabled === true,
     mappings,
@@ -102,8 +113,10 @@ export function toConfig(form: ConfigForm, t: Translate): { config?: JSONObject;
     for (const s of rule.sources) if (!validSource(s)) errors.push(t('validation.ruleSource', { port: rule.port, value: s }))
     allowlist[rule.protocol][rule.port] = rule.sources.map((s) => s.trim())
   })
-  const listen = form.listenAddress.trim()
-  if (listen && (listen.includes('/') || !validSource(listen))) errors.push(t('validation.listen'))
+  const listen = form.listenAddress.map((s) => s.trim())
+  for (const s of listen) if (s.includes('/') || !validSource(s)) errors.push(t('validation.listen', { value: s }))
+  if (listen.length > 1 && listen.includes('0.0.0.0') && listen.filter((s) => !isIPv6(s)).length > 1) errors.push(t('validation.listenOverlap', { value: '0.0.0.0' }))
+  if (listen.length > 1 && listen.includes('::') && listen.filter(isIPv6).length > 1) errors.push(t('validation.listenOverlap', { value: '::' }))
   if (form.maxConnections !== null && (form.maxConnections < 1 || form.maxConnections > 1024)) errors.push(t('validation.maxConnections'))
   if (form.udpIdleSeconds !== null && (form.udpIdleSeconds < 1 || form.udpIdleSeconds > 86400)) errors.push(t('validation.udpIdle'))
   if (errors.length) return { errors }
@@ -114,7 +127,9 @@ export function toConfig(form: ConfigForm, t: Translate): { config?: JSONObject;
   config.predefined = predefined
   config.ignore = ignore
   config.allowlist = allowlist
-  if (listen) config.listenAddress = listen
+  const [first] = listen
+  if (first && (listen.length > 1 || first === '::')) config.listenAddress = listen
+  else if (first && first !== defaultListen) config.listenAddress = first
   config.udpEnabled = form.udpEnabled
   if (form.maxConnections !== null) config.maxConnections = form.maxConnections
   if (form.udpIdleSeconds !== null) config.udpIdleSeconds = form.udpIdleSeconds

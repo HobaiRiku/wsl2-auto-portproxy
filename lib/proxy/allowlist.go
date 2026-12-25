@@ -11,19 +11,24 @@ func cloneNets(nets []*net.IPNet) []*net.IPNet {
 	}
 	return out
 }
+func peerIP(peer net.Addr) net.IP {
+	switch a := peer.(type) {
+	case *net.TCPAddr:
+		return a.IP
+	case *net.UDPAddr:
+		return a.IP
+	}
+	return nil
+}
+
+// allowedBy treats IPv4-mapped clients and rules as IPv4. IPv4 rules never
+// match other IPv6 clients, and IPv6 rules such as ::/0 never match IPv4.
 func allowedBy(nets []*net.IPNet, restricted bool, peer net.Addr) bool {
 	if !restricted {
 		return true
 	}
-	var ip net.IP
-	switch a := peer.(type) {
-	case *net.TCPAddr:
-		ip = a.IP
-	case *net.UDPAddr:
-		ip = a.IP
-	default:
-		return false
-	}
+	// Zones are left out: a rule for fe80::1 matches it on every interface.
+	ip := peerIP(peer)
 	if ip.IsLoopback() {
 		return true
 	}

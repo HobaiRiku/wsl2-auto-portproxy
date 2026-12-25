@@ -20,8 +20,9 @@ func (r *run) acceptUDP() {
 	r.wg.Add(1)
 	go r.expireUDP()
 	buffer := make([]byte, 65536)
+	control := make([]byte, 128)
 	for {
-		n, peer, err := r.packet.ReadFromUDP(buffer)
+		n, peer, local, err := r.readUDP(buffer, control)
 		if err != nil {
 			if r.ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
@@ -36,7 +37,7 @@ func (r *run) acceptUDP() {
 			r.mu.Unlock()
 			continue
 		}
-		key := peer.String()
+		key := peer.String() + local.key()
 		s := r.udp[key]
 		if s != nil {
 			select {
@@ -60,7 +61,7 @@ func (r *run) acceptUDP() {
 				r.mu.Unlock()
 				continue
 			}
-			s = &session{upstream: upstream, peer: peer, key: key, last: time.Now(), queue: make(chan []byte, 8), done: make(chan struct{})}
+			s = &session{upstream: upstream, peer: peer, local: local, key: key, last: time.Now(), queue: make(chan []byte, 8), done: make(chan struct{})}
 			r.udp[key] = s
 			r.clients[s] = struct{}{}
 			r.wg.Add(2)
@@ -76,6 +77,27 @@ func (r *run) acceptUDP() {
 		}
 		r.mu.Unlock()
 	}
+}
+func (r *run) readUDP(buffer, control []byte) (int, *net.UDPAddr, pktinfo, error) {
+	if !r.pktinfo {
+		n, peer, err := r.packet.ReadFromUDP(buffer)
+		return n, peer, pktinfo{}, err
+	}
+	n, controlLen, _, peer, err := r.packet.ReadMsgUDP(buffer, control)
+	if err != nil {
+		return n, peer, pktinfo{}, err
+	}
+	return n, peer, controlFormat.parse(control[:controlLen]), nil
+}
+func (r *run) writeUDP(data []byte, s *session) (int, error) {
+	if s.local.valid() {
+		n, _, err := r.packet.WriteMsgUDP(data, controlFormat.build(s.local), s.peer.(*net.UDPAddr))
+		if err == nil {
+			return n, nil
+		}
+		// The address may be gone; let the OS choose one.
+	}
+	return r.packet.WriteTo(data, s.peer)
 }
 func (r *run) sendUDP(s *session) {
 	defer r.wg.Done()
@@ -115,7 +137,7 @@ func (r *run) receiveUDP(s *session) {
 		}
 		s.last = time.Now()
 		r.mu.Unlock()
-		written, err := r.packet.WriteTo(buffer[:n], s.peer)
+		written, err := r.writeUDP(buffer[:n], s)
 		if err != nil || written != n {
 			r.recordError(err)
 			r.dropped.Add(1)

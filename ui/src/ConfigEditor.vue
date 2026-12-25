@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { NAlert, NButton, NCard, NInput, NInputNumber, NRadioButton, NRadioGroup, NSelect, NSwitch } from 'naive-ui'
 import { api, type ConfigDocument, type Discovered, type Distro } from './api'
-import { fromConfig, toConfig, type ConfigForm, type Protocol } from './configForm'
+import { fromConfig, isIPv6, toConfig, type ConfigForm, type Protocol } from './configForm'
 import { useI18n } from './i18n'
 
 const props = defineProps<{ offline: boolean; discovered: Discovered[] }>()
@@ -19,6 +19,10 @@ const errors = ref<string[]>([])
 const notice = ref('')
 
 const protocols = [{ label: 'TCP', value: 'tcp' }, { label: 'UDP', value: 'udp' }]
+const listenOptions = computed(() => [
+  { label: t('config.listenAnyIPv4'), value: '0.0.0.0' },
+  { label: t('config.listenAnyIPv6'), value: '::' }
+])
 const distroOptions = computed(() => {
   const current = distros.value.find((d) => d.default)
   return [
@@ -102,7 +106,8 @@ onMounted(async () => {
   <template v-if="mode === 'form' && form">
     <NCard :title="t('config.basic')" class="form-card">
       <div class="field"><label>{{ t('config.distro') }}</label><NSelect v-model:value="form.distro" :options="distroOptions" /></div>
-      <div class="field"><label>{{ t('config.listen') }}</label><NInput v-model:value="form.listenAddress" :placeholder="t('config.listenPlaceholder')" /><span class="muted">{{ t('config.listenHint') }}</span></div>
+      <div class="field"><label>{{ t('config.listen') }}</label><NSelect v-model:value="form.listenAddress" multiple filterable tag :options="listenOptions" :placeholder="t('config.listenPlaceholder')" /><span class="muted">{{ t('config.listenHint') }}</span></div>
+      <NAlert v-if="form.listenAddress.some(isIPv6)" type="warning" class="alert">{{ t('config.listenIPv6Warning') }}</NAlert>
       <div class="field row"><NSwitch v-model:value="form.onlyPredefined" /><div><strong>{{ t('config.onlyPredefined') }}</strong><span class="muted">{{ t('config.onlyPredefinedHint') }}</span></div></div>
       <div class="field row"><NSwitch v-model:value="form.udpEnabled" /><div><strong>{{ t('config.udp') }}</strong><span class="muted">{{ t('config.udpHint') }}</span></div></div>
     </NCard>
