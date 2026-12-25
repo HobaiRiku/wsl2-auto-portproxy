@@ -1,81 +1,107 @@
-# wsl2-auto-portProxy
-wsl2-auto-portProxy(wslpp) is a simple tool for proxying port of linux running in wsl2 (which now use a hyper-v nat network), it automatically scans the port in wls and setup a port proxy in windows host.    
+# wsl2-auto-portproxy
 
-**Note: only port listening at [::] or 0.0.0.0 works, and will only works to  your default  wsl distribution (or the one set by `distro`)**
+wslpp (wsl2-auto-portproxy) forwards ports from WSL 2 to Windows. It finds the ports that are listening in your WSL distribution and opens the same ports on Windows, so other devices on your network can reach them. Ports are added and removed automatically as services start and stop.
 
 ![wslpp web interface](docs/images/overview.png)
 
-## Feature
-- [x] TCP port support
-- [x] custom port proxy config, support live edit
-- [x] client IP allowlist per port
-- [x] web interface (English / 中文 / 日本語)
-- [x] UDP port support (opt-in)
-- [x] start with Windows in the background (no password needed)
+## Features
 
+- Automatic TCP forwarding, plus opt-in UDP forwarding
+- Custom port mappings and ignored ports, applied without a restart
+- Client IP allowlist per port
+- Web interface (English / 中文 / 日本語)
+- Runs in the background from Windows startup, with no password needed by default
 
-## Requirement
-~~your wsl linux must install the `net-tools` by~~ 
-```bash
-# deprecated !!!, not needed anymore
-sudo apt-get install net-tools
-```
-**Note: `net-tools` is not required anymore, use `iproute2` instead 
-(which is preinstalled by default in many linux distribution)**, 
-see [Why is net-tools deprecated](https://unix.stackexchange.com/questions/677763/why-is-net-tools-deprecated-can-i-still-use-it-without-security-issue)
+## Requirements
 
+- Windows on x64 or ARM64, with a WSL 2 distribution using the default NAT networking. In any other mode, such as [mirrored](#do-you-need-wslpp), wslpp pauses forwarding.
+- The `ip` and `ss` commands in that distribution. Both come from `iproute2`, which many distributions preinstall.
+- Services in WSL must listen on `0.0.0.0`, `[::]` or the distribution's `eth0` address. Services that only listen on `127.0.0.1` are not forwarded.
 
-## Download and install
-Download `wslpp_<version>_windows_amd64.zip` (or `arm64`) from [release](https://github.com/HobaiRiku/wsl2-auto-portproxy/releases), unzip it, and run:
+wslpp watches one distribution: your WSL default, or the one set by [`distro`](#configuration).
+
+## Install
+
+Download `wslpp_<version>_windows_amd64.zip` (or `arm64`) from [Releases](https://github.com/HobaiRiku/wsl2-auto-portproxy/releases) and unzip it.
+
+To try it in the foreground, run:
+
 ```powershell
 .\wslpp.exe
 ```
-Then open the web interface at http://127.0.0.1:47831/ (or run `.\wslpp.exe ui`). It only listens on 127.0.0.1, so no login is needed.
 
-#### Start with Windows
-To keep wslpp running in the background and start it with Windows:
+Then open the web interface at http://127.0.0.1:47831/, or run `.\wslpp.exe ui` in another terminal. The web interface has no login and only accepts connections from the same PC.
+
+### Run in the background
+
+Stop any foreground wslpp with Ctrl+C, then:
+
 ```powershell
-.\wslpp.exe install    # asks for UAC once; no password
+.\wslpp.exe install    # start now and with Windows; asks for UAC, not a password
 .\wslpp.exe status
-.\wslpp.exe stop       # stays stopped, also after a reboot, until start
+.\wslpp.exe stop       # stays stopped, even after a reboot, until start
 .\wslpp.exe start
 .\wslpp.exe uninstall  # keeps config and logs
 ```
-`install` registers a scheduled task that runs wslpp as your Windows account from boot, without a window and without storing your password. It runs as you because WSL distributions belong to the user who installed them. If wslpp exits, the task starts it again within 5 minutes. It also adds a Windows Firewall rule so other devices can reach the forwarded ports.
 
-wslpp copies itself to `%ProgramData%\wslpp\bin` and keeps its data in `%ProgramData%\wslpp\data`. To upgrade, run `.\wslpp.exe update` from the new version.
+`install` creates a scheduled task that runs wslpp under your Windows account, because WSL distributions belong to the user who installed them. **It does not ask for or store your password.** From startup, the task checks every 5 minutes and starts wslpp again if it has exited.
 
-`.\wslpp.exe install --service` installs a Windows service instead. A service must store your account password: for a Microsoft account that is its online password, a Windows Hello PIN does not work.
+`install` also adds a Windows Firewall rule that lets other devices reach the forwarded ports. The program goes in `%ProgramData%\wslpp\bin`, and its config and logs in `%ProgramData%\wslpp\data`.
 
-**Note: background mode is new; please report issues if it does not start or cannot see your distribution.**
+Background mode is new in 2.0. Please [report an issue](https://github.com/HobaiRiku/wsl2-auto-portproxy/issues) if it does not start or cannot see your distribution. Include the output of `.\wslpp.exe doctor`, which shows the account and distributions wslpp can see.
 
-#### or build wslpp.exe from source
-Requires Go, Node.js 22+ (with corepack) and GNU make:
+### Optional: install as a Windows service
+
+Use this only if you specifically want a Windows service instead of a scheduled task. **This is the only mode that needs your password**, because Windows requires it to run a service under your account.
+
+```powershell
+.\wslpp.exe install --service  # asks for UAC and your Windows password
+.\wslpp.exe start              # the service is not started by install
+```
+
+- For a Microsoft account, enter its online password. A Windows Hello PIN does not work.
+- wslpp passes the password to Windows and does not save it in its own files. If you change your password later, update it in the service's properties too.
+- `stop` lasts only until the next reboot, when the service starts again.
+
+To switch between the two modes, run `uninstall` first.
+
+### Upgrade
+
+Unzip the new version and run this from its folder:
+
+```powershell
+.\wslpp.exe update
+```
+
+It replaces the installed program, restarts it, and restores the previous version if the new one does not start properly.
+
+### Build from source
+
+You need Go 1.24+, Node.js 22+ with pnpm or Corepack, and GNU make. On Windows, you also need Git for Windows, which provides the shell that make uses.
+
 ```bash
 make build
 ```
-the bin file will be store in build/bin/wslpp.exe, with the web interface embedded
 
-## How it works
-wslpp start an interval (every 2 seconds) to get IP address of the nat interface and scan all ports listening at all network in the subsystem, then use golang's `net` to start proxy direct to ports.
-
-When wsl is not running, wslpp stops all proxies and waits, it only checks the state by `wsl --list` and won't boot wsl again by itself.
+The result is `build/bin/wslpp.exe`, with the web interface included.
 
 ## Configuration
-Support custom configuration by a json file, placed in `%HOMEPATH%/.wslpp/config.json` (`%ProgramData%\wslpp\data\config.json` once installed). It can also be edited in the web interface, with a form or as JSON.    
-Example:
+
+Edit the config in the web interface, or edit the file directly:
+
+- Foreground: `%USERPROFILE%\.wslpp\config.json`
+- Installed: `%ProgramData%\wslpp\data\config.json`. The first `install` copies your foreground config here.
+
+Every field is optional. For example:
+
 ```json
 {
   "onlyPredefined": true,
   "predefined": {
-    "tcp": [
-      "666:22"
-    ]
+    "tcp": ["666:22"]
   },
   "ignore": {
-    "tcp": [
-      445
-    ]
+    "tcp": [445]
   },
   "allowlist": {
     "tcp": {
@@ -85,31 +111,45 @@ Example:
   "udpEnabled": false
 }
 ```
-* onlyPredefined: If `true`, will only start port defined in `predefined` field.
-* predefined: Define the custom port to proxy, "666:22" means `windows(666)->linux(22)`, if undefined, port in windows will follow the same of linux. Must be a string array in the sub field name `tcp`.
-* ignore: If defined, will ignore the port in linux. Must be a number array in the sub field name `tcp`. 
-* allowlist: If defined, only clients from the listed IPs or CIDR ranges can connect to that port, others are disconnected immediately. Keys are the **windows** listen ports (`666` in the example above, not `22`), ports not listed are open to everyone. Clients on loopback (the windows host itself) are always allowed. Must be an object in the sub field name `tcp`.
-* udp: `predefined`, `ignore` and `allowlist` also accept a `udp` field. UDP is only forwarded when `udpEnabled` is `true`.
-* distro: Optional WSL distribution name, e.g. `"distro": "Ubuntu"`. If undefined, the default WSL distribution is used.
 
-**Note: If the config file is invalid when wslpp starts, no proxy is started until it is fixed; an invalid edit later keeps the last valid config.**
+| Field | Description |
+| --- | --- |
+| `predefined` | Port mappings, written as `"windows:wsl"`. `"666:22"` forwards Windows port 666 to WSL port 22. Ports without a mapping keep the same number. |
+| `onlyPredefined` | If `true`, forward only the ports in `predefined`. Default: `false`. |
+| `ignore` | **WSL** ports that are never forwarded, even if they are in `predefined`. |
+| `allowlist` | IPs or CIDR ranges allowed to connect, by **Windows** port (`666` in the example, not `22`). Ports not listed are open to everyone, and an empty list allows only this PC. This PC can always connect through loopback. |
+| `udpEnabled` | If `true`, also forward UDP. Default: `false`. |
+| `distro` | WSL distribution to watch, such as `"Ubuntu"`. Default: the WSL default distribution. |
+| `listenAddress` | Windows IP address to listen on. Default: `0.0.0.0` (all IPv4 interfaces). |
+| `maxConnections` | Maximum simultaneous connections per port, 1–1024. Default: 128. |
+| `udpIdleSeconds` | Seconds before an idle UDP session is closed, 1–86400. Default: 60. |
 
-**Note: If port is already use by another program in windows, the port is shown as blocked and retried later**
+`predefined`, `ignore` and `allowlist` each accept `tcp` and `udp`.
 
-## About `wslhost.exe`
-Now Microsoft will forward ports in linux by `wslhost.exe` when `.wslconfig` includes `localhostForwarding=true` (which is ture by default), see [wsl-config](https://learn.microsoft.com/en-us/windows/wsl/wsl-config). But, all those ports will only listen at local network on windows host, which means you can't access them from other devices in the same network. 
-For now, `wslpp` will still open a same port listening at all interfaces, but if you don't need network access at this, you probably don't need `wslpp` at all, `wslhost.exe` is enough.
-## Another solution for wsl2 port forwarding - `WSLHostPatcher` 
-Fond a way to inject `wslhost.exe` to forward ports to all interfaces, 
-[WSLHostPatcher](https://github.com/CzBiX/WSLHostPatcher).    
-By `WSLHostPatcher` you can forward ports to all interfaces by `wslhost.exe` more gracefully and efficiently.
+If an edit makes the config invalid, wslpp keeps using the last valid one. If the config is already invalid when wslpp starts, nothing is forwarded until you fix it.
 
-## Security issue
-It is unsafe to open ports in windows host to the internet (maybe the main reason why wslhost.exe don't do this), so when start port at all interfaces, be sure you know what you are doing.
+## How it works
+
+Every 2 seconds, wslpp checks whether the distribution is running, then reads its IP address and listening ports. It opens the matching ports on Windows and relays traffic to WSL. If another program already uses a Windows port, wslpp shows it as blocked and keeps retrying.
+
+When the distribution is stopped, wslpp closes its ports and waits. It does not start WSL for you, including after a reboot.
+
+## Security
+
+Forwarded ports listen on all IPv4 interfaces by default, and the firewall rule added by `install` applies to public networks too. Anyone who can reach your PC can reach those services. Limit access with `allowlist`, `listenAddress` or `onlyPredefined`, and don't expose ports to the internet unless you mean to.
+
+## Do you need wslpp?
+
+You may not, depending on what you need:
+
+- **Access from this PC only:** WSL already makes its ports available on Windows at `localhost`, through `wslhost.exe`. This is controlled by [`localhostForwarding`](https://learn.microsoft.com/en-us/windows/wsl/wsl-config) in `.wslconfig`, which is on by default. wslpp is for access from other devices.
+- **Windows 11 22H2 or later:** WSL's [mirrored networking mode](https://learn.microsoft.com/en-us/windows/wsl/networking#mirrored-mode-networking) allows direct access from your local network. You may need to allow inbound connections in the Hyper-V firewall.
+- **[WSLHostPatcher](https://github.com/CzBiX/WSLHostPatcher):** a third-party tool that patches `wslhost.exe` to listen on all interfaces, with no separate proxy process. It must be run each time WSL starts, and antivirus software may flag it.
 
 ## Design notes
-See [docs/design](docs/design) for the rearchitecture plan and implementation status.
+
+See [docs/design](docs/design) (in Chinese) for the architecture plan and implementation status.
 
 ## License
-MIT
 
+[MIT](LICENSE)
