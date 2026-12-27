@@ -10,6 +10,7 @@ export interface ProxyStatus {
   bytesIn: number
   bytesOut: number
   dropped: number
+  oversize?: number
   error?: string
 }
 export interface Discovered {

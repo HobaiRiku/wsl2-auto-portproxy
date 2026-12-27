@@ -22,7 +22,7 @@ const zh = {
     unreachable: '暂时无法连接服务',
     configNotApplied: '配置未应用',
     mirroredTitle: '已识别 mirrored 网络',
-    mirroredBody: 'mirrored 模式下，wslpp 只转发改号的 TCP 端口映射，其他端口由 WSL 直接接收。请在“端口”页查看各端口的状态。',
+    mirroredBody: 'mirrored 模式下，wslpp 只转发改号的端口映射，其他端口由 WSL 直接接收。请在“端口”页查看各端口的状态。',
     requestFailed: '请求失败 ({status})',
     connectFailed: '服务连接失败'
   },
@@ -93,7 +93,7 @@ const zh = {
     title: '切换到 {mode} 模式',
     stops: '切换会重启 WSL：所有发行版中的服务、终端、容器和编辑器远程会话都会中断，未保存的工作会丢失。Docker Desktop 可能需要手动重启。',
     impact: {
-      mirrored: '切换到 mirrored 后，wslpp 只转发改号的 TCP 端口映射（访问限制对它们仍然生效），其他端口由 Hyper-V 防火墙决定谁能访问，原先开放的通常需要另外放行。',
+      mirrored: '切换到 mirrored 后，wslpp 只转发改号的端口映射（访问限制对它们仍然生效），其他端口由 Hyper-V 防火墙决定谁能访问，原先开放的通常需要另外放行。',
       nat: '切换到 NAT 后，WSL 中监听所有地址的端口会由 wslpp 自动转发并向局域网开放，以后启动的服务也一样。如果只想开放 predefined 中的端口，请先在配置中开启 onlyPredefined。'
     },
     file: '命令只修改 .wslconfig 中的 networkingMode，并保留备份。确认前会列出正在运行的发行版和受影响的端口；如果没有切换成功，会自动还原并再次重启 WSL。',
@@ -103,6 +103,8 @@ const zh = {
     unfinished: 'wslpp 的模式切换正在进行，或者中途被打断。如果没有在进行，请在普通 PowerShell 中运行下面的命令还原：'
   },
   mapping: {
+    udpLimit: 'mirrored 下单个 UDP 报文超过 1472 字节会丢失，发送方收不到错误。',
+    oversize: '已丢弃 {n} 个超过 1472 字节的报文。',
     hint: '改号映射由 wslpp 转发，访问限制（allowlist）对它生效。WSL 中的服务看到的来源都是 127.0.0.1，信任本机的服务（如免密码的数据库）会把其他设备也当作本机，请限制来源。检查与连接之间有极短的间隔，期间 Windows 程序若占用目标端口，连接可能进入该程序。',
     state: {
       forwarded: '已转发（改号映射）',
@@ -118,7 +120,7 @@ const zh = {
       'ignored-port': '不能映射：在 ignoredPorts 中',
       ignored: '已忽略（ignore）',
       off: '未打开：mirrored 下的映射已关闭',
-      udp: '未打开：mirrored 下不支持 UDP 映射',
+      'udp-disabled': '未打开：UDP 转发已关闭',
       'ports-unreadable': '未打开：无法读取 WSL 端口',
       'owners-unreadable': '未打开：无法读取 Windows 端口占用'
     },
@@ -199,7 +201,7 @@ const zh = {
     allow: '放行…',
     revoke: '撤销放行…',
     mirroredTitle: 'mirrored 模式：WSL 直接接收的端口由防火墙决定谁能访问',
-    mirroredBody: 'wslpp 只转发改号的 TCP 映射，访问限制（allowlist）只对这些映射生效。其他端口的状态根据本机的 Hyper-V 防火墙规则判断，没有从其他设备实测；路由器和第三方防火墙不在检查范围内。',
+    mirroredBody: 'wslpp 只转发改号的映射，访问限制（allowlist）只对这些映射生效。其他端口的状态根据本机的 Hyper-V 防火墙规则判断，没有从其他设备实测；路由器和第三方防火墙不在检查范围内。',
     firewallUnread: '没有读到防火墙规则，无法判断是否放行。',
     noRule: '没有适用的放行规则，防火墙默认阻止入站连接。',
     onlyProfiles: '只在这些网络类型下放行：{profiles}。',
@@ -298,7 +300,8 @@ const zh = {
     udp: '转发 UDP',
     udpHint: '默认只转发 TCP。',
     mappings: '端口映射',
-    mappingsHint: 'Windows 端口 → WSL 端口。例如把 Windows 2222 转到 WSL 的 22（SSH）。NAT 下同号端口无需填写，会自动转发。mirrored 下只有改号的 TCP 映射生效，且服务看到的来源都是 127.0.0.1，请在下方限制来源；保留端口不能映射。',
+    mappingsHint: 'Windows 端口 → WSL 端口。例如把 Windows 2222 转到 WSL 的 22（SSH）。NAT 下同号端口无需填写，会自动转发。mirrored 下只有改号的映射生效，且服务看到的来源都是 127.0.0.1，请在下方限制来源；保留端口不能映射。',
+    mappingsUdpHint: 'mirrored 下，UDP 映射中超过 1472 字节的单个报文会在 Windows 与 WSL 之间丢失，发送方收不到错误。UDP 映射还需要打开“转发 UDP”。',
     windowsPort: 'Windows 端口',
     wslPort: 'WSL 端口',
     delete: '删除',
@@ -348,7 +351,7 @@ const en: Messages = {
     unreachable: 'Cannot reach the service',
     configNotApplied: 'Config not applied',
     mirroredTitle: 'Mirrored networking detected',
-    mirroredBody: 'In mirrored mode, wslpp only forwards TCP port mappings that change the number. WSL receives all other ports directly. See Ports for the state of each port.',
+    mirroredBody: 'In mirrored mode, wslpp only forwards port mappings that change the number. WSL receives all other ports directly. See Ports for the state of each port.',
     requestFailed: 'Request failed ({status})',
     connectFailed: 'Cannot connect to the service'
   },
@@ -419,7 +422,7 @@ const en: Messages = {
     title: 'Switch to {mode} mode',
     stops: 'Switching restarts WSL. That ends the services, terminals, containers and remote editor sessions in every distribution, and unsaved work is lost. Docker Desktop may have to be restarted by hand.',
     impact: {
-      mirrored: 'In mirrored mode, wslpp only forwards TCP port mappings that change the number, and the allowlist still applies to them. For all other ports the Hyper-V firewall decides who can connect, and ports that were open usually have to be allowed again there.',
+      mirrored: 'In mirrored mode, wslpp only forwards port mappings that change the number, and the allowlist still applies to them. For all other ports the Hyper-V firewall decides who can connect, and ports that were open usually have to be allowed again there.',
       nat: 'In NAT mode wslpp forwards every WSL port that listens on all addresses, which opens it to your network. This includes services you start later. To open only the ports in predefined, turn on onlyPredefined in the config first.'
     },
     file: 'The command only changes networkingMode in .wslconfig and keeps a backup. Before it asks for confirmation, it lists the running distributions and the ports affected. If the switch fails, it puts the file back and restarts WSL once more.',
@@ -429,6 +432,8 @@ const en: Messages = {
     unfinished: 'A network mode switch by wslpp is still running or was interrupted. If it is not running, go back by running this in a normal PowerShell window:'
   },
   mapping: {
+    udpLimit: 'In mirrored mode, UDP datagrams larger than 1472 bytes are lost, and the sender gets no error.',
+    oversize: '{n} datagrams larger than 1472 bytes were dropped.',
     hint: 'wslpp forwards mapped ports, and the access limit (allowlist) applies to them. The WSL service sees every client as 127.0.0.1, so a service that trusts this PC, such as a database without a password, trusts other devices too: limit the sources. There is a very short gap between the check and the connection; if a Windows program takes the target port in it, the connection may reach that program.',
     state: {
       forwarded: 'Forwarded (port mapping)',
@@ -444,7 +449,7 @@ const en: Messages = {
       'ignored-port': 'Cannot map: listed in ignoredPorts',
       ignored: 'Ignored (ignore)',
       off: 'Closed: mappings are off in mirrored mode',
-      udp: 'Closed: no UDP mappings in mirrored mode',
+      'udp-disabled': 'Closed: UDP forwarding is off',
       'ports-unreadable': 'Closed: WSL ports unreadable',
       'owners-unreadable': 'Closed: Windows port use unreadable'
     },
@@ -525,7 +530,7 @@ const en: Messages = {
     allow: 'Allow…',
     revoke: 'Undo allow…',
     mirroredTitle: 'Mirrored mode: the firewall decides about ports that WSL receives',
-    mirroredBody: 'wslpp only forwards TCP mappings that change the number, and the allowlist only applies to those. For other ports, the state only reflects the Hyper-V firewall rules on this PC. It was not tested from another device, and routers and third-party firewalls are not checked.',
+    mirroredBody: 'wslpp only forwards mappings that change the number, and the allowlist only applies to those. For other ports, the state only reflects the Hyper-V firewall rules on this PC. It was not tested from another device, and routers and third-party firewalls are not checked.',
     firewallUnread: 'The firewall rules were not read, so it is unclear whether this port is allowed.',
     noRule: 'No rule allows this port, and the firewall blocks inbound connections by default.',
     onlyProfiles: 'Allowed only on these network types: {profiles}.',
@@ -624,7 +629,8 @@ const en: Messages = {
     udp: 'Forward UDP',
     udpHint: 'Only TCP is forwarded by default.',
     mappings: 'Port mappings',
-    mappingsHint: 'Windows port → WSL port, e.g. Windows 2222 to WSL 22 (SSH). With NAT, same-number ports are forwarded automatically. In mirrored mode, only TCP mappings that change the number work, and the service sees every client as 127.0.0.1, so limit the sources below. Reserved ports cannot be mapped.',
+    mappingsHint: 'Windows port → WSL port, e.g. Windows 2222 to WSL 22 (SSH). With NAT, same-number ports are forwarded automatically. In mirrored mode, only mappings that change the number work, and the service sees every client as 127.0.0.1, so limit the sources below. Reserved ports cannot be mapped.',
+    mappingsUdpHint: 'In mirrored mode, UDP mappings lose datagrams larger than 1472 bytes between Windows and WSL, and the sender gets no error. UDP mappings also need Forward UDP to be on.',
     windowsPort: 'Windows port',
     wslPort: 'WSL port',
     delete: 'Delete',
@@ -673,7 +679,7 @@ const ja: Messages = {
     unreachable: 'サービスに接続できません',
     configNotApplied: '設定が適用されていません',
     mirroredTitle: 'mirrored ネットワークを検出しました',
-    mirroredBody: 'mirrored モードでは、wslpp は番号を変える TCP マッピングのみを転送し、その他のポートは WSL が直接受信します。各ポートの状態は「ポート」画面で確認できます。',
+    mirroredBody: 'mirrored モードでは、wslpp は番号を変えるマッピングのみを転送し、その他のポートは WSL が直接受信します。各ポートの状態は「ポート」画面で確認できます。',
     requestFailed: 'リクエストに失敗しました ({status})',
     connectFailed: 'サービスに接続できません'
   },
@@ -744,7 +750,7 @@ const ja: Messages = {
     title: '{mode} モードに切り替え',
     stops: '切り替えると WSL が再起動します。すべてのディストリビューションのサービス、ターミナル、コンテナー、エディターのリモート接続が終了し、保存していない作業は失われます。Docker Desktop は手動での再起動が必要な場合があります。',
     impact: {
-      mirrored: 'mirrored モードでは、wslpp は番号を変える TCP マッピングのみを転送します（アクセス制限は引き続き適用されます）。その他のポートは Hyper-V ファイアウォールが接続の可否を決め、公開していたポートは通常あらためて許可が必要です。',
+      mirrored: 'mirrored モードでは、wslpp は番号を変えるマッピングのみを転送します（アクセス制限は引き続き適用されます）。その他のポートは Hyper-V ファイアウォールが接続の可否を決め、公開していたポートは通常あらためて許可が必要です。',
       nat: 'NAT モードでは、WSL ですべてのアドレスを待ち受けるポートを wslpp が自動的に転送し、LAN に公開します。後から起動したサービスも同様です。predefined のポートだけを公開するには、先に設定で onlyPredefined を有効にしてください。'
     },
     file: 'コマンドは .wslconfig の networkingMode だけを変更し、バックアップを残します。確認の前に、実行中のディストリビューションと影響を受けるポートを表示します。切り替えに失敗した場合は元に戻し、WSL をもう一度再起動します。',
@@ -754,6 +760,8 @@ const ja: Messages = {
     unfinished: 'wslpp によるモードの切り替えが実行中か、途中で中断されました。実行中でない場合は、通常の PowerShell で次のコマンドを実行して元に戻してください。'
   },
   mapping: {
+    udpLimit: 'mirrored では 1472 バイトを超える UDP データグラムは失われ、送信側にエラーは返りません。',
+    oversize: '1472 バイトを超えるデータグラムを {n} 個破棄しました。',
     hint: 'マッピングしたポートは wslpp が転送し、アクセス制限（allowlist）が適用されます。WSL のサービスからは接続元がすべて 127.0.0.1 に見えるため、この PC を信頼するサービス（パスワードなしのデータベースなど）は他のデバイスも信頼します。接続元を制限してください。確認から接続までのごく短い間に Windows プログラムが転送先ポートを使い始めると、そのプログラムに接続される可能性があります。',
     state: {
       forwarded: '転送中（マッピング）',
@@ -769,7 +777,7 @@ const ja: Messages = {
       'ignored-port': 'マッピング不可：ignoredPorts に記載',
       ignored: '無視（ignore）',
       off: '閉鎖中：mirrored でのマッピングは無効',
-      udp: '閉鎖中：mirrored では UDP マッピング非対応',
+      'udp-disabled': '閉鎖中：UDP 転送がオフ',
       'ports-unreadable': '閉鎖中：WSL ポートを読み取れない',
       'owners-unreadable': '閉鎖中：Windows のポート使用状況を読み取れない'
     },
@@ -850,7 +858,7 @@ const ja: Messages = {
     allow: '許可…',
     revoke: '許可を取り消す…',
     mirroredTitle: 'mirrored モード：WSL が直接受信するポートはファイアウォールが可否を決めます',
-    mirroredBody: 'wslpp は番号を変える TCP マッピングのみを転送し、アクセス制限（allowlist）はそれらにのみ適用されます。その他のポートの状態は、この PC の Hyper-V ファイアウォールのルールのみから判断したもので、他のデバイスからの接続は試していません。ルーターや他社製ファイアウォールは確認の対象外です。',
+    mirroredBody: 'wslpp は番号を変えるマッピングのみを転送し、アクセス制限（allowlist）はそれらにのみ適用されます。その他のポートの状態は、この PC の Hyper-V ファイアウォールのルールのみから判断したもので、他のデバイスからの接続は試していません。ルーターや他社製ファイアウォールは確認の対象外です。',
     firewallUnread: 'ファイアウォールのルールを読み取れていないため、許可されているか判断できません。',
     noRule: '許可するルールがなく、ファイアウォールは既定で受信接続を遮断します。',
     onlyProfiles: '次の種類のネットワークでのみ許可：{profiles}。',
@@ -949,7 +957,8 @@ const ja: Messages = {
     udp: 'UDP を転送',
     udpHint: '既定では TCP のみ転送します。',
     mappings: 'ポートマッピング',
-    mappingsHint: 'Windows ポート → WSL ポート。例：Windows 2222 を WSL の 22（SSH）へ。NAT では同じ番号のポートは自動で転送されるため入力不要です。mirrored では番号を変える TCP マッピングのみ有効で、サービスからは接続元がすべて 127.0.0.1 に見えるため、下で接続元を制限してください。予約ポートはマッピングできません。',
+    mappingsHint: 'Windows ポート → WSL ポート。例：Windows 2222 を WSL の 22（SSH）へ。NAT では同じ番号のポートは自動で転送されるため入力不要です。mirrored では番号を変えるマッピングのみ有効で、サービスからは接続元がすべて 127.0.0.1 に見えるため、下で接続元を制限してください。予約ポートはマッピングできません。',
+    mappingsUdpHint: 'mirrored の UDP マッピングでは、1472 バイトを超えるデータグラムが Windows と WSL の間で失われ、送信側にエラーは返りません。UDP マッピングには「UDP を転送」もオンにする必要があります。',
     windowsPort: 'Windows ポート',
     wslPort: 'WSL ポート',
     delete: '削除',

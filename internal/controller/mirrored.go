@@ -29,11 +29,15 @@ var ownerChoice = mirroredChoice{Open: true, LoopbackTargets: false}
 
 const mirroredTarget = "127.0.0.1" // Windows cannot reach WSL at ::1
 
+// MaxDatagram is the largest UDP payload that was seen to pass between Windows
+// and WSL over loopback in mirrored mode. Larger ones are lost without an error.
+const MaxDatagram = 1472
+
 // Mapping is one port mapping in mirrored mode. State is forwarded, partial or
 // blocked like in NAT mode, or why the mapping is not opened:
 //
-//   - set by the config: same-number, reserved, chained, management, udp,
-//     ignored, off
+//   - set by the config: same-number, reserved, chained, management,
+//     udp-disabled, ignored, off
 //   - ignored-port: listed in ignoredPorts, so Windows may use it too
 //   - depending on WSL: ports-unreadable, not-listening, loopback-only, no-ipv4
 //   - depending on Windows: owners-unreadable, conflict
@@ -66,7 +70,7 @@ func refused(c config.Config, protocol string, m config.PortProxy, managementPor
 	}{
 		// WSL has the port on Windows as well, so it is reachable without wslpp.
 		{"same-number", m.Local == m.Remote},
-		{"udp", protocol == "udp"},
+		{"udp-disabled", protocol == "udp" && !c.UDPEnabled},
 		{"reserved", reachability.Reserved(protocol, m.Remote)},
 		{"management", protocol == "tcp" && managementPort != 0 && m.Remote == int64(managementPort)},
 		// wslpp would connect to itself. Same-number mappings are never opened,

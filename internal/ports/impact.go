@@ -3,6 +3,7 @@ package ports
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/controller"
@@ -53,7 +54,6 @@ func (p Port) who() string {
 
 // refusals explain the mappings that end in mirrored mode.
 var refusals = map[string]string{
-	"udp":        "wslpp does not map UDP ports in mirrored mode",
 	"reserved":   "Windows keeps this WSL port for itself in mirrored mode; let the service use another one",
 	"chained":    "the WSL port is also the Windows port of another mapping",
 	"management": "wslpp uses this port itself",
@@ -61,7 +61,7 @@ var refusals = map[string]string{
 }
 
 func toMirrored(in SwitchInput) []string {
-	out := []string{"", "In mirrored mode, wslpp forwards only TCP port mappings to a different number, such as 666:22, and the allowlist applies to those. For every other port, the Hyper-V firewall decides who can connect."}
+	out := []string{"", "In mirrored mode, wslpp forwards only port mappings to a different number, such as 666:22, and the allowlist applies to those. For every other port, the Hyper-V firewall decides who can connect."}
 	if in.Config == nil {
 		return append(out, "The wslpp config could not be read, so the ports this affects cannot be listed.")
 	}
@@ -87,6 +87,9 @@ func toMirrored(in SwitchInput) []string {
 	}
 	if len(kept) > 0 {
 		out = append(append(out, "Still forwarded by a port mapping, if WSL listens on all IPv4 addresses there:"), kept...)
+	}
+	if slices.ContainsFunc(kept, func(line string) bool { return strings.HasPrefix(line, indent+"UDP") }) {
+		out = append(out, "UDP datagrams larger than "+strconv.Itoa(controller.MaxDatagram)+" bytes are lost in these mappings, and the sender gets no error.")
 	}
 	if len(ended) == 0 {
 		return out

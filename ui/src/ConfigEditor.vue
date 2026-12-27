@@ -121,6 +121,7 @@ onMounted(async () => {
         <NInputNumber v-model:value="m.remote" :min="1" :max="65535" :show-button="false" :placeholder="t('config.wslPort')" class="port" />
         <NButton quaternary type="error" @click="form.mappings.splice(i, 1)">{{ t('config.delete') }}</NButton>
       </div>
+      <NAlert v-if="form.mappings.some((m) => m.protocol === 'udp')" type="warning" class="alert">{{ t('config.mappingsUdpHint') }}</NAlert>
       <NButton dashed @click="form.mappings.push({ protocol: 'tcp', local: null, remote: null })">{{ t('config.addMapping') }}</NButton>
     </NCard>
 

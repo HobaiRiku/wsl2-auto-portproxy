@@ -3,8 +3,28 @@ package proxy
 import (
 	"errors"
 	"net"
+	"sync"
 	"time"
 )
+
+// A check for every datagram would be slow, so its result is used for a moment.
+const checkInterval = 500 * time.Millisecond
+
+type verdict struct {
+	mu  sync.Mutex
+	at  time.Time
+	err error
+}
+
+func (r *run) checkTargetUDP() error {
+	r.verdict.mu.Lock()
+	defer r.verdict.mu.Unlock()
+	if time.Since(r.verdict.at) >= checkInterval {
+		r.verdict.err = r.checkTarget()
+		r.verdict.at = time.Now()
+	}
+	return r.verdict.err
+}
 
 // One connected upstream socket per client keeps replies and source ports
 // isolated. A bounded send queue prevents a slow upstream blocking all clients.
@@ -37,6 +57,12 @@ func (r *run) acceptUDP() {
 			r.mu.Unlock()
 			continue
 		}
+		if r.max > 0 && n > r.max {
+			r.oversize.Add(1)
+			r.dropped.Add(1)
+			r.mu.Unlock()
+			continue
+		}
 		key := peer.String() + local.key()
 		s := r.udp[key]
 		if s != nil {
@@ -49,7 +75,7 @@ func (r *run) acceptUDP() {
 			}
 		}
 		if s == nil {
-			if len(r.clients) >= r.limit {
+			if r.paused || len(r.clients) >= r.limit {
 				r.dropped.Add(1)
 				r.mu.Unlock()
 				continue
@@ -110,6 +136,11 @@ func (r *run) sendUDP(s *session) {
 		case <-s.done:
 			return
 		case packet := <-s.queue:
+			if err := r.checkTargetUDP(); err != nil {
+				r.dropped.Add(1)
+				r.recordError(err)
+				return
+			}
 			s.upstream.SetWriteDeadline(time.Now().Add(r.timeout))
 			n, err := s.upstream.Write(packet)
 			if err != nil || n != len(packet) {

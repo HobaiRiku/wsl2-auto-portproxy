@@ -348,6 +348,17 @@ func TestPortMappingInMirroredMode(t *testing.T) {
 	if _, err := f.run(t, "", revoke...); err != nil || len(f.saved) != 1 || !slices.Contains(f.elevated, "revoke") {
 		t.Errorf("%v %q %q", err, f.saved, f.elevated)
 	}
+	u := ports.Port{Protocol: "udp", Port: 5353, WSLPort: 53, Mapped: true, Handler: "wslpp", State: "forwarded"}
+	f = &fakePC{report: ports.Report{Mode: ports.Mirrored, Ports: []ports.Port{u}}, config: `{"udpEnabled":true,"predefined":{"udp":["5353:53"]}}`}
+	udpAllow := []string{"allow", "5353", "--protocol", "udp", "--from", "10.0.0.5", "--yes"}
+	if out, err := f.run(t, "", udpAllow...); err != nil || len(f.saved) != 1 || !strings.Contains(out, "larger than 1472 bytes are lost") {
+		t.Errorf("UDP: %v %q\n%s", err, f.saved, out)
+	}
+	u.Handler, u.State = "", "udp-disabled"
+	f = &fakePC{report: ports.Report{Mode: ports.Mirrored, Ports: []ports.Port{u}}, config: `{"predefined":{"udp":["5353:53"]}}`}
+	if _, err := f.run(t, "", udpAllow...); err == nil || !strings.Contains(err.Error(), "udpEnabled") || len(f.saved) != 0 {
+		t.Errorf("UDP off: %v %q", err, f.saved)
+	}
 	for state := range mappingRefusals {
 		if mapped(state, "").Changeable() {
 			t.Errorf("%s is refused and changeable", state)
@@ -358,7 +369,12 @@ func TestPortMappingInMirroredMode(t *testing.T) {
 func TestMappingFooter(t *testing.T) {
 	out := &bytes.Buffer{}
 	report := ports.Report{Mode: ports.Mirrored, Ports: []ports.Port{{Protocol: "tcp", Port: 666, WSLPort: 22, Mapped: true, Handler: "wslpp", State: "forwarded", Access: "limited", Sources: []string{"10.0.0.5"}, Reasons: []string{"direct-open"}}}}
-	if err := printPorts(out, report); err != nil || !strings.Contains(out.String(), "as 127.0.0.1") || !strings.Contains(out.String(), "WARNING: the allowlist of TCP 666 can be bypassed") {
+	if err := printPorts(out, report); err != nil || !strings.Contains(out.String(), "as 127.0.0.1") || !strings.Contains(out.String(), "WARNING: the allowlist of TCP 666 can be bypassed") || strings.Contains(out.String(), "1472") {
 		t.Errorf("%v\n%s", err, out)
+	}
+	out.Reset()
+	report.Ports = []ports.Port{{Protocol: "udp", Port: 5353, WSLPort: 53, Mapped: true, State: "not-listening"}}
+	if err := printPorts(out, report); err != nil || !strings.Contains(out.String(), "larger than 1472 bytes are lost") {
+		t.Errorf("UDP: %v\n%s", err, out)
 	}
 }

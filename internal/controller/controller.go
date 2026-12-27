@@ -72,6 +72,8 @@ type resource struct {
 	err     string
 	retry   time.Time
 	backoff time.Duration
+	// oversize is set once lost datagrams were logged.
+	oversize bool
 }
 type Controller struct {
 	mu             sync.Mutex
@@ -339,6 +341,7 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 			entry.proxy.SetPolicy(nets, restricted)
 			entry.proxy.SetPaused(false)
 			if entry.proxy.Running() {
+				c.logOversize(entry)
 				continue
 			}
 			entry.proxy.Stop()
@@ -353,7 +356,7 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 		}
 		p := &proxy.Proxy{Type: route.Protocol, Port: route.Remote, ProxyPort: route.Local, WslIp: route.IP, ListenHost: route.Host, MaxConnections: route.Max, UDPIdleTimeout: route.Idle}
 		if route.Mirrored {
-			p.Check = c.targetCheck(route.Protocol, route.Remote)
+			p.Check, p.MaxDatagram = c.targetCheck(route.Protocol, route.Remote), MaxDatagram
 		}
 		p.SetPolicy(nets, restricted)
 		if err := p.StartContext(ctx); err != nil {
@@ -378,6 +381,13 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 		entry.backoff = 0
 		c.logger.Info("proxy listening", "protocol", route.Protocol, "listen", route.Listen, "target", route.Target)
 	}
+}
+func (c *Controller) logOversize(entry *resource) {
+	if entry.oversize || entry.proxy.Stats().Oversize == 0 {
+		return
+	}
+	entry.oversize = true
+	c.logger.Warn("dropped UDP datagrams that are too large for mirrored mode", "listen", entry.route.Listen, "maxBytes", MaxDatagram)
 }
 func (c *Controller) stopLocked() {
 	for id, entry := range c.resources {

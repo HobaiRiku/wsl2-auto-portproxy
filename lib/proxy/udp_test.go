@@ -3,7 +3,9 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -132,5 +134,57 @@ func TestUDPIdleExpiryAndContextStop(t *testing.T) {
 	}
 	if p.Running() {
 		t.Fatal("proxy still running")
+	}
+}
+
+func TestUDPTargetCheck(t *testing.T) {
+	backend := udpBackend(t)
+	var checks atomic.Int64
+	var refuse atomic.Bool
+	p := &Proxy{Type: "udp", Port: int64(backend.LocalAddr().(*net.UDPAddr).Port), WslIp: "127.0.0.1", ListenHost: "127.0.0.1", Check: func() error {
+		checks.Add(1)
+		if refuse.Load() {
+			return errors.New("taken by a Windows program")
+		}
+		return nil
+	}}
+	if err := p.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop()
+	arrives := func(c *net.UDPConn, wait time.Duration) bool {
+		if _, err := c.Write([]byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		backend.SetReadDeadline(time.Now().Add(wait))
+		_, _, err := backend.ReadFromUDP(make([]byte, 8))
+		return err == nil
+	}
+	old := udpClient(t, p)
+	for range 20 {
+		if !arrives(old, 3*time.Second) {
+			t.Fatal("not forwarded")
+		}
+	}
+	if n := checks.Load(); n < 1 || n > 10 {
+		t.Errorf("%d checks for 20 datagrams", n)
+	}
+	// An existing session must notice too, not only a new one.
+	refuse.Store(true)
+	time.Sleep(checkInterval + 50*time.Millisecond)
+	if arrives(old, 200*time.Millisecond) || arrives(udpClient(t, p), 200*time.Millisecond) {
+		t.Error("sent to a Windows program")
+	}
+	if s := p.Stats(); s.Dropped != 2 || s.Error != "taken by a Windows program" || s.ActiveConnections != 0 {
+		t.Errorf("%+v", s)
+	}
+	refuse.Store(false)
+	time.Sleep(checkInterval + 50*time.Millisecond)
+	if !arrives(old, 3*time.Second) {
+		t.Error("does not recover")
+	}
+	p.SetPaused(true)
+	if !arrives(old, 3*time.Second) || arrives(udpClient(t, p), 200*time.Millisecond) {
+		t.Error("paused: the old session ended, or a new one was accepted")
 	}
 }

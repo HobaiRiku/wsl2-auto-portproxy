@@ -11,14 +11,14 @@ On Windows 11 22H2 or later, try WSL's built-in mirrored networking mode first, 
 - Automatic TCP forwarding, plus opt-in UDP forwarding
 - Custom port mappings and ignored ports, applied without a restart
 - Client IP allowlist per port
-- In mirrored mode: shows what the firewall does with each WSL port, allows single ports on request, and forwards TCP port mappings
+- In mirrored mode: shows what the firewall does with each WSL port, allows single ports on request, and forwards port mappings
 - Switches WSL between NAT and mirrored mode, checks the result, and goes back if it fails
 - Web interface (English / 中文 / 日本語)
 - Runs in the background from Windows startup, with no password needed by default
 
 ## Requirements
 
-- Windows on x64 or ARM64, with a WSL 2 distribution using the default NAT networking. In [mirrored mode](#use-wslpp-in-mirrored-mode), wslpp only forwards TCP port mappings, and helps with the firewall for all other ports. Other modes are not supported.
+- Windows on x64 or ARM64, with a WSL 2 distribution using the default NAT networking. In [mirrored mode](#use-wslpp-in-mirrored-mode), wslpp only forwards port mappings, and helps with the firewall for all other ports. Other modes are not supported.
 - The `ip` and `ss` commands in that distribution. Both come from `iproute2`, which many distributions preinstall.
 - Services in WSL must listen on `0.0.0.0`, `[::]` or the distribution's `eth0` address. Services that only listen on `127.0.0.1` are not forwarded.
 
@@ -199,7 +199,7 @@ IPv4 and IPv6 are opened separately. If one is taken by another program, or this
 - **Mirrored mode** replaces WSL's NAT network. Your Windows network interfaces are mirrored into Linux, so other devices connect to WSL directly.
 - **NAT + wslpp** keeps WSL's default network. wslpp listens on Windows and relays traffic to WSL.
 
-In mirrored mode, WSL receives its ports itself, so wslpp does not forward them. It can still [show and allow ports, and map a TCP port to a different number](#use-wslpp-in-mirrored-mode) there.
+In mirrored mode, WSL receives its ports itself, so wslpp does not forward them. It can still [show and allow ports, and map a port to a different number](#use-wslpp-in-mirrored-mode) there.
 
 ### Mirrored mode compared with NAT + wslpp
 
@@ -209,7 +209,7 @@ In mirrored mode, WSL receives its ports itself, so wslpp does not forward them.
 | Access from other devices | Direct, at your PC's address | Relayed by wslpp, at your PC's address |
 | Firewall | Allow inbound ports in the Hyper-V firewall, by hand or with `wslpp port allow` | `install` adds one Windows Firewall rule for wslpp |
 | IPv6 and multicast | Supported | Relays to WSL over IPv4, and listens on IPv4 by default (IPv6 with [`listenAddress`](#configuration)); no multicast |
-| Different port number on Windows | No built-in setting; for TCP, run wslpp with `predefined` | Yes, with `predefined` |
+| Different port number on Windows | No built-in setting; run wslpp with `predefined` | Yes, with `predefined` |
 | Limit client IPs per port | Yes, with Hyper-V firewall rules (`allowlist` for ports mapped by wslpp) | Yes, with `allowlist` |
 | Extra background process | None | wslpp |
 
@@ -284,12 +284,13 @@ For ports that WSL receives itself, `allowlist` has no effect. The web interface
 
 #### Port mappings in mirrored mode
 
-wslpp forwards the TCP mappings in `predefined` that change the number. For example, `"666:22"` lets other devices use port 666 for SSH while port 22 stays closed in the Hyper-V firewall. `allowlist` applies to port 666 as in NAT mode, and no Hyper-V rule is needed. **Mappings left in the config from NAT mode are opened too.** UDP mappings are not supported in mirrored mode yet.
+wslpp forwards the mappings in `predefined` that change the number. For example, `"666:22"` lets other devices use port 666 for SSH while port 22 stays closed in the Hyper-V firewall. `allowlist` applies to port 666 as in NAT mode, and no Hyper-V rule is needed. **Mappings left in the config from NAT mode are opened too.** UDP mappings also need `udpEnabled`.
 
 - **The WSL service sees every client as `127.0.0.1`.** A service that trusts this PC, such as a database that needs no password locally, then trusts every device that can reach the mapping. Limit the clients with `allowlist`.
 - `allowlist` only covers the mapped port. If the firewall also lets devices connect to the WSL port directly, they get past it. wslpp shows a warning when it sees this.
 - A mapping is only open while the service listens on `0.0.0.0` (or on `[::]` including IPv4) in WSL. A service that only listens on `127.0.0.1` is not forwarded, as in NAT mode.
-- A mapping closes when a Windows program uses the WSL port number, so that other devices are not connected to that program. wslpp checks this at every scan and before every connection. A very short gap remains between the check and the connection.
+- A mapping closes when a Windows program uses the WSL port number, so that other devices are not connected to that program. wslpp checks this at every scan and before every TCP connection. For UDP it checks again at most half a second apart while datagrams arrive. In the short gap after a check, traffic could still reach the program.
+- **UDP datagrams larger than 1472 bytes are lost** between Windows and WSL in mirrored mode, and the sender gets no error. wslpp drops such datagrams from clients, counts them and writes this to its log once. Large replies from WSL can be lost without wslpp noticing. This was measured on one machine (Windows 11 26100, WSL 2.4.11).
 - Not possible: mappings with the same number on both sides (not needed, WSL has the port on Windows already), to a [reserved port](#drawbacks-of-mirrored-mode), to a port in `ignoredPorts`, or to the Windows port of another mapping.
 - While a mapping is open, a WSL program cannot use its Windows port number.
 
@@ -305,7 +306,7 @@ To see which network mode WSL uses, and why it may differ from `.wslconfig`, run
 
 ### Which to choose
 
-Choose mirrored mode if you have Windows 11 22H2 or later, need IPv6 or multicast, or don't want another program running, and none of the drawbacks affect you. Choose NAT + wslpp if you have an older Windows version, need different UDP port numbers on Windows, want new ports opened automatically, or run into a mirrored mode problem.
+Choose mirrored mode if you have Windows 11 22H2 or later, need IPv6 or multicast, or don't want another program running, and none of the drawbacks affect you. Choose NAT + wslpp if you have an older Windows version, need mapped UDP ports with large datagrams, want new ports opened automatically, or run into a mirrored mode problem.
 
 Another option is [WSLHostPatcher](https://github.com/CzBiX/WSLHostPatcher), a third-party tool that patches `wslhost.exe` to listen on all interfaces. It must be run each time WSL starts, and antivirus software may flag it.
 

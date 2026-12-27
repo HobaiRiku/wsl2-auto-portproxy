@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -31,6 +32,7 @@ func windowsProgram(port int64, process string) service.Host {
 
 func TestPlanMirrored(t *testing.T) {
 	any22 := mirroredSnapshot(tcp("0.0.0.0", 22))
+	udp53 := service.Listener{Protocol: "udp", Address: "0.0.0.0", Port: 53}
 	with := func(s service.Snapshot, change func(*service.Snapshot)) service.Snapshot { change(&s); return s }
 	for _, tc := range []struct {
 		name, config string
@@ -45,7 +47,15 @@ func TestPlanMirrored(t *testing.T) {
 		{"same number beside a mapping", `{"predefined":{"tcp":["22:22","666:22"]}}`, any22, nil, ownerChoice, "22=same-number 666=forwarded"},
 		{"chain", `{"predefined":{"tcp":["666:22","22:80"]}}`, mirroredSnapshot(tcp("0.0.0.0", 22), tcp("0.0.0.0", 80)), nil, ownerChoice, "22=forwarded 666=chained"},
 		{"circle", `{"predefined":{"tcp":["81:80","80:81"]}}`, mirroredSnapshot(tcp("0.0.0.0", 80), tcp("0.0.0.0", 81)), nil, ownerChoice, "80=chained 81=chained"},
-		{"other protocol is no chain", `{"predefined":{"tcp":["666:22"],"udp":["22:80"]}}`, any22, nil, ownerChoice, "666=forwarded 22=udp"},
+		{"other protocol is no chain", `{"predefined":{"tcp":["666:22"],"udp":["22:80"]}}`, any22, nil, ownerChoice, "666=forwarded 22=udp-disabled"},
+		{"UDP", `{"udpEnabled":true,"predefined":{"udp":["5353:53"]}}`, mirroredSnapshot(udp53), nil, ownerChoice, "5353=forwarded"},
+		{"only TCP listens", `{"udpEnabled":true,"predefined":{"udp":["666:22"]}}`, any22, nil, ownerChoice, "666=not-listening"},
+		{"reserved for UDP", `{"udpEnabled":true,"predefined":{"udp":["6000:68","6001:5004"]}}`, any22, nil, ownerChoice, "6000=reserved 6001=not-listening"},
+		{"a TCP program does not hold a UDP port", `{"udpEnabled":true,"predefined":{"udp":["5353:53"]}}`, with(mirroredSnapshot(udp53), func(s *service.Snapshot) { s.Host = windowsProgram(53, "node.exe") }), nil, ownerChoice, "5353=forwarded"},
+		{"a UDP program does", `{"udpEnabled":true,"predefined":{"udp":["5353:53"]}}`, with(mirroredSnapshot(udp53), func(s *service.Snapshot) {
+			s.Host = windowsProgram(53, "node.exe")
+			s.Host.Listeners[0].Protocol = "udp"
+		}), nil, ownerChoice, "5353=conflict"},
 		{"management port", `{"predefined":{"tcp":["666:47831"]}}`, mirroredSnapshot(tcp("0.0.0.0", 47831)), nil, ownerChoice, "666=management"},
 		{"reserved port", `{"predefined":{"tcp":["6000:5004"]}}`, mirroredSnapshot(tcp("0.0.0.0", 5004)), nil, ownerChoice, "6000=reserved"},
 		{"ignored", `{"predefined":{"tcp":["666:22"]},"ignore":{"tcp":[22]}}`, any22, nil, ownerChoice, "666=ignored"},
@@ -240,5 +250,66 @@ func TestMirroredMappingToATakenWindowsPort(t *testing.T) {
 	c.Reconcile(context.Background(), mirroredSnapshot(tcp("0.0.0.0", 22)), nil, now.Add(4*time.Second))
 	if s := c.Status(); s.Mappings[0].State != "ignored-port" || len(s.Proxies) != 0 {
 		t.Errorf("ignoredPorts: %+v", s)
+	}
+}
+
+func TestMirroredUDPMapping(t *testing.T) {
+	backend, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	go func() {
+		buf := make([]byte, 65536)
+		for {
+			n, peer, err := backend.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			backend.WriteToUDP(buf[:n], peer)
+		}
+	}()
+	target, local := int64(backend.LocalAddr().(*net.UDPAddr).Port), freePort(t)
+	r := registry.New(filepath.Join(t.TempDir(), "config.json"))
+	doc, _, _ := r.Snapshot()
+	if _, err := r.Replace(doc.Revision, []byte(fmt.Sprintf(`{"listenAddress":"127.0.0.1","udpEnabled":true,"predefined":{"udp":["%d:%d"]}}`, local, target))); err != nil {
+		t.Fatal(err)
+	}
+	log := &bytes.Buffer{}
+	c := New(r, nil, slog.New(slog.NewTextHandler(log, nil)), 0)
+	defer c.Stop()
+	var asked atomic.Value
+	c.holders = func(protocol string, port int64) ([]uint32, error) {
+		asked.Store(fmt.Sprintf("%s/%d", protocol, port))
+		return nil, nil
+	}
+	up := mirroredSnapshot(service.Listener{Protocol: "udp", Address: "0.0.0.0", Port: target})
+	c.Reconcile(context.Background(), up, nil, time.Now())
+	client, err := net.Dial("udp4", fmt.Sprintf("127.0.0.1:%d", local))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	// Too large ones first: they must neither arrive nor stop what follows.
+	for _, size := range []int{MaxDatagram + 1, MaxDatagram + 1, MaxDatagram} {
+		if _, err := client.Write(make([]byte, size)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if n, err := client.Read(make([]byte, 65536)); n != MaxDatagram || err != nil {
+		t.Errorf("%d bytes, %v", n, err)
+	}
+	if want := fmt.Sprintf("udp/%d", target); asked.Load() != want {
+		t.Errorf("checked %v, want %s", asked.Load(), want)
+	}
+	for range 3 {
+		c.Reconcile(context.Background(), up, nil, time.Now())
+	}
+	if s := c.Status(); s.Proxies[0].Oversize != 2 || s.Proxies[0].Dropped != 2 {
+		t.Errorf("%+v", s.Proxies)
+	}
+	if n := strings.Count(log.String(), "too large"); n != 1 {
+		t.Errorf("logged %d times", n)
 	}
 }

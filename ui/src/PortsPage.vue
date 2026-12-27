@@ -23,7 +23,7 @@ const details = computed(() => {
 })
 // A firewall verdict is never shown as a success: it was not tested.
 const stateTypes: Record<string, 'success' | 'default' | 'info' | 'warning' | 'error'> = {
-  forwarded: 'success', chained: 'error', management: 'error', 'ignored-port': 'error', off: 'default', udp: 'default', 'no-ipv4': 'warning', 'ports-unreadable': 'warning', 'owners-unreadable': 'warning', partial: 'warning', blocked: 'warning', 'not-listening': 'warning', conflict: 'warning',
+  forwarded: 'success', chained: 'error', management: 'error', 'ignored-port': 'error', off: 'default', 'udp-disabled': 'default', 'no-ipv4': 'warning', 'ports-unreadable': 'warning', 'owners-unreadable': 'warning', partial: 'warning', blocked: 'warning', 'not-listening': 'warning', conflict: 'warning',
   reserved: 'error', 'loopback-only': 'warning', 'internal-only': 'warning', 'firewall-blocked': 'warning', 'firewall-partial': 'info', 'firewall-allowed': 'info'
 }
 // Mappings have their own notes only where the state alone does not explain it.
@@ -33,7 +33,12 @@ const stateText = (row: PortRow) => t(`${group(row)}.${row.state}`)
 const access = (row: PortRow) => (row.access === 'limited' && row.sources.length ? row.sources.join(', ') : t(`ports.access.${row.access}`))
 function notes(row: PortRow): string[] {
   const out = row.reasons.map((reason) => t(`mirrored.reason.${reason}`, { port: row.wslPort }))
-  if (row.mapped) return noted.includes(row.state) ? [t(`mapping.note.${row.state}`), ...out] : out
+  if (row.mapped) {
+    if (row.protocol === 'udp') out.push(t('mapping.udpLimit'))
+    const oversize = proxies(row).reduce((sum, p) => sum + (p.oversize || 0), 0)
+    if (oversize) out.push(t('mapping.oversize', { n: oversize }))
+    return noted.includes(row.state) ? [t(`mapping.note.${row.state}`), ...out] : out
+  }
   const f = row.firewall
   if (row.state === 'unknown' && !f && firewall.value?.state !== 'ok') out.push(t('ports.firewallUnread'))
   if (!f) return out

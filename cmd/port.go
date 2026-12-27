@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/controller"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/hvfirewall"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/ports"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/windowsservice"
@@ -253,12 +254,14 @@ func mapping(report ports.Report, t target) *ports.Port {
 	return &report.Ports[i]
 }
 
+var datagramNote = fmt.Sprintf("in mirrored mode, UDP datagrams larger than %d bytes are lost between Windows and WSL. The sender gets no error.", controller.MaxDatagram)
+
 var mappingRefusals = map[string]string{
 	"reserved":     "Windows never passes the WSL port to WSL in mirrored mode, not even through a mapping; make the service use another port",
 	"chained":      "the WSL port is also the Windows port of another mapping, so wslpp would connect to itself",
 	"management":   "the WSL port is the one wslpp uses for its own management page",
 	"ignored-port": "the WSL port is listed in ignoredPorts in .wslconfig, so Windows programs may use it too",
-	"udp":          "wslpp does not map UDP ports in mirrored mode",
+	"udp-disabled": "UDP forwarding is off. Turning on udpEnabled opens every UDP mapping, so change that setting yourself first",
 	"off":          "port mappings are off in mirrored mode",
 }
 
@@ -280,6 +283,9 @@ func (ops portOperations) changeMapping(cmd *cobra.Command, c *client, t target,
 	out := cmd.OutOrStdout()
 	if note := mappingNotes[m.State]; note != "" {
 		fmt.Fprintln(out, "Note: "+note)
+	}
+	if t.protocol == "udp" {
+		fmt.Fprintln(out, "Note: "+datagramNote)
 	}
 	return ops.changeConfig(cmd, c, t, fmt.Sprintf("wslpp forwards %s to WSL port %d.", t, m.WSLPort), edit)
 }
@@ -609,6 +615,9 @@ func mappingFooter(list []ports.Port) []string {
 	var out []string
 	if slices.ContainsFunc(list, func(p ports.Port) bool { return p.Mapped && p.Handler == "wslpp" }) {
 		out = append(out, "For ports handled by wslpp, the allowlist decides. The WSL service sees every client as 127.0.0.1.")
+	}
+	if slices.ContainsFunc(list, func(p ports.Port) bool { return p.Mapped && p.Protocol == "udp" }) {
+		out = append(out, "For UDP port mappings: "+datagramNote)
 	}
 	for _, p := range list {
 		if slices.Contains(p.Reasons, "direct-open") {

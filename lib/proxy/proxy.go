@@ -23,15 +23,18 @@ type Proxy struct {
 	MaxConnections int
 	UDPIdleTimeout time.Duration
 	DialTimeout    time.Duration
-	// Check runs before every connection to the target, which is not made when
-	// it fails. It must be fast.
-	Check      func() error
-	op         sync.Mutex
-	mu         sync.Mutex
-	run        *run
-	policy     []*net.IPNet
-	restricted bool
-	paused     bool
+	// Check runs before every TCP connection to the target, and at least every
+	// checkInterval while UDP is sent there. Nothing is sent when it fails. It
+	// must be fast.
+	Check func() error
+	// MaxDatagram drops larger datagrams from clients. Zero means no limit.
+	MaxDatagram int
+	op          sync.Mutex
+	mu          sync.Mutex
+	run         *run
+	policy      []*net.IPNet
+	restricted  bool
+	paused      bool
 }
 type run struct {
 	ctx        context.Context
@@ -53,10 +56,13 @@ type run struct {
 	restricted bool
 	paused     bool
 	check      func() error
+	verdict    verdict
+	max        int
 	wg         sync.WaitGroup
 	bytesIn    atomic.Uint64
 	bytesOut   atomic.Uint64
 	dropped    atomic.Uint64
+	oversize   atomic.Uint64
 	lastError  string
 }
 type session struct {
@@ -88,7 +94,9 @@ type Stats struct {
 	BytesIn           uint64 `json:"bytesIn"`
 	BytesOut          uint64 `json:"bytesOut"`
 	Dropped           uint64 `json:"dropped"`
-	Error             string `json:"error,omitempty"`
+	// Oversize counts the dropped datagrams that were larger than MaxDatagram.
+	Oversize uint64 `json:"oversize,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 type countingWriter struct {
@@ -134,7 +142,7 @@ func (p *Proxy) StartContext(parent context.Context) error {
 		host = "0.0.0.0"
 	}
 	ctx, cancel := context.WithCancel(parent)
-	r := &run{ctx: ctx, cancel: cancel, target: net.JoinHostPort(p.WslIp, strconv.FormatInt(p.Port, 10)), limit: p.MaxConnections, idle: p.UDPIdleTimeout, timeout: p.DialTimeout, clients: map[*session]struct{}{}, udp: map[string]*session{}, policy: cloneNets(p.policy), restricted: p.restricted, paused: p.paused, check: p.Check}
+	r := &run{ctx: ctx, cancel: cancel, target: net.JoinHostPort(p.WslIp, strconv.FormatInt(p.Port, 10)), limit: p.MaxConnections, idle: p.UDPIdleTimeout, timeout: p.DialTimeout, clients: map[*session]struct{}{}, udp: map[string]*session{}, policy: cloneNets(p.policy), restricted: p.restricted, paused: p.paused, check: p.Check, max: p.MaxDatagram}
 	if r.limit <= 0 {
 		r.limit = 128
 	}
@@ -258,7 +266,7 @@ func (p *Proxy) Stats() Stats {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return Stats{ActiveConnections: len(r.clients), BytesIn: r.bytesIn.Load(), BytesOut: r.bytesOut.Load(), Dropped: r.dropped.Load(), Error: r.lastError}
+	return Stats{ActiveConnections: len(r.clients), BytesIn: r.bytesIn.Load(), BytesOut: r.bytesOut.Load(), Dropped: r.dropped.Load(), Oversize: r.oversize.Load(), Error: r.lastError}
 }
 func (p *Proxy) SetPolicy(nets []*net.IPNet, restricted bool) {
 	p.mu.Lock()
