@@ -3,45 +3,242 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/netip"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/registry"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/config"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/service"
 )
 
-func TestMirroredReportsPortsWithoutProxying(t *testing.T) {
+func mirroredSnapshot(listeners ...service.Listener) service.Snapshot {
+	return service.Snapshot{State: "running", NetworkMode: "mirrored", Listeners: listeners}
+}
+func tcp(address string, port int64) service.Listener {
+	return service.Listener{Protocol: "tcp", Address: address, Port: port}
+}
+func windowsProgram(port int64, process string) service.Host {
+	return service.Host{Listeners: []service.WindowsListener{{Protocol: "tcp", Address: netip.MustParseAddr("127.0.0.1"), Port: port, PID: 900, Process: process}}}
+}
+
+func TestPlanMirrored(t *testing.T) {
+	any22 := mirroredSnapshot(tcp("0.0.0.0", 22))
+	with := func(s service.Snapshot, change func(*service.Snapshot)) service.Snapshot { change(&s); return s }
+	for _, tc := range []struct {
+		name, config string
+		snapshot     service.Snapshot
+		ignored      []int64
+		choice       mirroredChoice
+		states       string // port=state, in order
+	}{
+		{"mapping", `{"predefined":{"tcp":["666:22"]}}`, any22, nil, ownerChoice, "666=forwarded"},
+		{"found ports are never proxied", `{}`, any22, nil, ownerChoice, ""},
+		{"same number", `{"predefined":{"tcp":["22:22"]}}`, any22, nil, ownerChoice, "22=same-number"},
+		{"same number beside a mapping", `{"predefined":{"tcp":["22:22","666:22"]}}`, any22, nil, ownerChoice, "22=same-number 666=forwarded"},
+		{"chain", `{"predefined":{"tcp":["666:22","22:80"]}}`, mirroredSnapshot(tcp("0.0.0.0", 22), tcp("0.0.0.0", 80)), nil, ownerChoice, "22=forwarded 666=chained"},
+		{"circle", `{"predefined":{"tcp":["81:80","80:81"]}}`, mirroredSnapshot(tcp("0.0.0.0", 80), tcp("0.0.0.0", 81)), nil, ownerChoice, "80=chained 81=chained"},
+		{"other protocol is no chain", `{"predefined":{"tcp":["666:22"],"udp":["22:80"]}}`, any22, nil, ownerChoice, "666=forwarded 22=udp"},
+		{"management port", `{"predefined":{"tcp":["666:47831"]}}`, mirroredSnapshot(tcp("0.0.0.0", 47831)), nil, ownerChoice, "666=management"},
+		{"reserved port", `{"predefined":{"tcp":["6000:5004"]}}`, mirroredSnapshot(tcp("0.0.0.0", 5004)), nil, ownerChoice, "6000=reserved"},
+		{"ignored", `{"predefined":{"tcp":["666:22"]},"ignore":{"tcp":[22]}}`, any22, nil, ownerChoice, "666=ignored"},
+		{"in ignoredPorts", `{"predefined":{"tcp":["666:22"]}}`, any22, []int64{80, 22}, ownerChoice, "666=ignored-port"},
+		{"switched off", `{"predefined":{"tcp":["666:22","80:80"]}}`, any22, nil, mirroredChoice{}, "80=same-number 666=off"},
+		{"not listening", `{"predefined":{"tcp":["666:22"]}}`, mirroredSnapshot(tcp("0.0.0.0", 23)), nil, ownerChoice, "666=not-listening"},
+		{"loopback", `{"predefined":{"tcp":["666:22"]}}`, mirroredSnapshot(tcp("127.0.0.1", 22)), nil, ownerChoice, "666=loopback-only"},
+		{"loopback allowed", `{"predefined":{"tcp":["666:22"]}}`, mirroredSnapshot(tcp("127.0.0.1", 22)), nil, mirroredChoice{true, true}, "666=forwarded"},
+		{"IPv6 loopback stays closed", `{"predefined":{"tcp":["666:22"]}}`, mirroredSnapshot(tcp("::1", 22)), nil, mirroredChoice{true, true}, "666=no-ipv4"},
+		{"a second service on loopback", `{"predefined":{"tcp":["666:22"]}}`, mirroredSnapshot(tcp("0.0.0.0", 22), tcp("127.0.0.1", 22)), nil, ownerChoice, "666=loopback-only"},
+		{"dual stack", `{"predefined":{"tcp":["666:22"]}}`, mirroredSnapshot(service.Listener{Protocol: "tcp", Address: "*", Port: 22, V6Only: "0"}), nil, ownerChoice, "666=forwarded"},
+		{"IPv6 only", `{"predefined":{"tcp":["666:22"]}}`, mirroredSnapshot(service.Listener{Protocol: "tcp", Address: "::", Port: 22, V6Only: "1"}), nil, ownerChoice, "666=no-ipv4"},
+		{"family unknown", `{"predefined":{"tcp":["666:22"]}}`, mirroredSnapshot(tcp("*", 22)), nil, ownerChoice, "666=no-ipv4"},
+		{"one address", `{"predefined":{"tcp":["666:22"]}}`, mirroredSnapshot(tcp("172.17.0.1", 22)), nil, ownerChoice, "666=no-ipv4"},
+		{"one interface", `{"predefined":{"tcp":["666:22"]}}`, mirroredSnapshot(service.Listener{Protocol: "tcp", Address: "0.0.0.0", Zone: "eth0", Port: 22}), nil, ownerChoice, "666=no-ipv4"},
+		{"Windows program", `{"predefined":{"tcp":["666:22"]}}`, with(any22, func(s *service.Snapshot) { s.Host = windowsProgram(22, "node.exe") }), nil, ownerChoice, "666=conflict"},
+		{"unclear holder counts too", `{"predefined":{"tcp":["666:22"]}}`, with(any22, func(s *service.Snapshot) { s.Host = windowsProgram(22, "svchost.exe") }), nil, ownerChoice, "666=conflict"},
+		{"Windows ports unreadable", `{"predefined":{"tcp":["666:22"]}}`, with(any22, func(s *service.Snapshot) { s.Host.ListenersError = "denied" }), nil, ownerChoice, "666=owners-unreadable"},
+		{"WSL ports unreadable", `{"predefined":{"tcp":["666:22"]}}`, with(any22, func(s *service.Snapshot) { s.ListenersError = "no ss" }), nil, ownerChoice, "666=ports-unreadable"},
+	} {
+		c, err := config.Parse([]byte(tc.config))
+		if err != nil {
+			t.Fatal(tc.name, err)
+		}
+		routes, mappings := planMirrored(c, tc.snapshot, tc.ignored, 47831, tc.choice)
+		states, open := []string{}, 0
+		for _, m := range mappings {
+			states = append(states, fmt.Sprintf("%d=%s", m.Port, m.State))
+			if m.State == "forwarded" {
+				open++
+			}
+		}
+		if got := strings.Join(states, " "); got != tc.states || len(routes) != open {
+			t.Errorf("%s: %q, %d routes, want %q", tc.name, got, len(routes), tc.states)
+		}
+		for _, r := range routes {
+			if r.IP != "127.0.0.1" || !r.Mirrored || r.Target != fmt.Sprintf("127.0.0.1:%d", r.Remote) || r.Local == r.Remote {
+				t.Errorf("%s: %+v", tc.name, r)
+			}
+		}
+	}
+}
+
+func freePort(t *testing.T) int64 {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	return int64(l.Addr().(*net.TCPAddr).Port)
+}
+
+// The target is a real service, so that it shows which connections arrive.
+func TestMirroredMappingLifecycle(t *testing.T) {
+	backend, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	go func() {
+		for {
+			conn, err := backend.Accept()
+			if err != nil {
+				return
+			}
+			go io.Copy(conn, conn)
+		}
+	}()
+	target, local := int64(backend.Addr().(*net.TCPAddr).Port), freePort(t)
 	r := registry.New(filepath.Join(t.TempDir(), "config.json"))
 	doc, _, _ := r.Snapshot()
-	if _, err := r.Replace(doc.Revision, []byte(`{"listenAddress":"127.0.0.1","onlyPredefined":true,"predefined":{"tcp":["47999:9000"]}}`)); err != nil {
+	if _, err := r.Replace(doc.Revision, []byte(fmt.Sprintf(`{"listenAddress":"127.0.0.1","predefined":{"tcp":["%d:%d"]}}`, local, target))); err != nil {
 		t.Fatal(err)
 	}
 	c := New(r, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
 	defer c.Stop()
+	var holders atomic.Value
+	holders.Store([]uint32(nil))
+	c.holders = func(string, int64) ([]uint32, error) {
+		pids := holders.Load().([]uint32)
+		if len(pids) == 1 && pids[0] == 0 {
+			return nil, errors.New("denied")
+		}
+		return pids, nil
+	}
+	echo := func(conn net.Conn) bool {
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		if _, err := conn.Write([]byte("x")); err != nil {
+			return false
+		}
+		n, err := conn.Read(make([]byte, 1))
+		return n == 1 && err == nil
+	}
+	dial := func() net.Conn {
+		conn, err := net.Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", local))
+		if err != nil {
+			return nil
+		}
+		t.Cleanup(func() { conn.Close() })
+		return conn
+	}
+	works := func() bool { conn := dial(); return conn != nil && echo(conn) }
+	up := mirroredSnapshot(tcp("0.0.0.0", target))
 	now := time.Now()
-	nat := service.Snapshot{State: "running", NetworkMode: "nat", IP: "127.0.0.1", Ports: []service.Port{{Type: "tcp", Port: 9000}}}
-	mirrored := service.Snapshot{State: "running", NetworkMode: "mirrored", Listeners: []service.Listener{{Protocol: "tcp", Address: "0.0.0.0", Port: 8080}},
-		Host: service.Host{Listeners: []service.WindowsListener{{Protocol: "tcp", Address: netip.MustParseAddr("0.0.0.0"), Port: 9000, PID: 900, Process: "node.exe"}}}}
+	step := func(s service.Snapshot, err error) Status {
+		now = now.Add(2 * time.Second)
+		c.Reconcile(context.Background(), s, err, now)
+		return c.Status()
+	}
 
-	c.Reconcile(context.Background(), nat, nil, now)
-	if s := c.Status(); len(s.Proxies) != 1 || s.Mirrored != nil {
-		t.Fatalf("NAT: %+v", s)
+	if s := step(up, nil); len(s.Mappings) != 1 || s.Mappings[0].State != "forwarded" || len(s.Proxies) != 1 || !works() {
+		t.Fatalf("open: %+v", s)
 	}
-	c.Reconcile(context.Background(), mirrored, nil, now.Add(time.Second))
-	s := c.Status()
-	if len(s.Proxies) != 0 || len(s.Discovered) != 0 || s.Mirrored == nil || len(s.Mirrored.Ports) != 2 || s.Mirrored.Ports[0].Verdict != "firewall-not-checked" || s.Mirrored.Ports[1].Verdict != "not-listening" {
-		t.Fatalf("mirrored: %+v", s)
+	// A Windows program takes the port between two scans.
+	holders.Store([]uint32{900})
+	if works() {
+		t.Error("connected to a Windows program")
 	}
-	c.Reconcile(context.Background(), service.Snapshot{}, errors.New("scan failed"), now.Add(2*time.Second))
-	if s := c.Status(); s.Mirrored != nil {
-		t.Fatalf("old ports kept after a failed scan: %+v", s.Mirrored)
+	holders.Store([]uint32{0})
+	if works() {
+		t.Error("connected without knowing who uses the port")
 	}
-	c.Reconcile(context.Background(), nat, nil, now.Add(3*time.Second))
-	if s := c.Status(); len(s.Proxies) != 1 || s.Mirrored != nil {
-		t.Fatalf("back to NAT: %+v", s)
+	if s := step(up, nil); !strings.Contains(s.Proxies[0].Error, "could not be read") {
+		t.Errorf("reason: %+v", s.Proxies)
+	}
+	holders.Store([]uint32(nil))
+	open := dial()
+	if open == nil || !echo(open) {
+		t.Fatal("does not recover")
+	}
+	// Without a scan, existing connections go on and new ones are refused.
+	step(service.Snapshot{}, errors.New("scan failed"))
+	if !echo(open) || works() {
+		t.Error("failed scan: the old connection ended, or a new one was accepted")
+	}
+	if s := step(up, nil); len(s.Proxies) != 1 || !works() || !echo(open) {
+		t.Errorf("after the failed scan: %+v", s)
+	}
+	step(service.Snapshot{}, errors.New("scan failed"))
+	now = now.Add(20 * time.Second)
+	if s := step(service.Snapshot{}, errors.New("scan failed")); len(s.Proxies) != 0 || dial() != nil {
+		t.Errorf("long without a scan: %+v", s)
+	}
+	taken := up
+	taken.Host = windowsProgram(target, "node.exe")
+	for name, s := range map[string]service.Snapshot{"taken": taken, "gone": mirroredSnapshot(), "stopped": {State: "stopped"}, "other mode": {State: "running", NetworkMode: "none"}} {
+		if s := step(up, nil); len(s.Proxies) != 1 || !works() {
+			t.Fatalf("before %s: %+v", name, s)
+		}
+		if s := step(s, nil); len(s.Proxies) != 0 || dial() != nil {
+			t.Errorf("%s: %+v", name, s)
+		}
+	}
+	// NAT has its own target and no check.
+	step(up, nil)
+	holders.Store([]uint32{900})
+	nat := service.Snapshot{State: "running", NetworkMode: "nat", IP: "127.0.0.1", Ports: []service.Port{{Type: "tcp", Port: target}}}
+	if s := step(nat, nil); len(s.Mappings) != 0 || s.Mirrored != nil || !works() {
+		t.Errorf("NAT: %+v", s)
+	}
+	if s := step(up, nil); len(s.Mappings) != 1 || works() {
+		t.Errorf("back in mirrored mode without the check: %+v", s)
+	}
+}
+
+func TestMirroredMappingToATakenWindowsPort(t *testing.T) {
+	taken, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := taken.Addr().(*net.TCPAddr).Port
+	r := registry.New(filepath.Join(t.TempDir(), "config.json"))
+	doc, _, _ := r.Snapshot()
+	if _, err := r.Replace(doc.Revision, []byte(fmt.Sprintf(`{"listenAddress":"127.0.0.1","predefined":{"tcp":["%d:22"]}}`, port))); err != nil {
+		t.Fatal(err)
+	}
+	c := New(r, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
+	defer c.Stop()
+	c.IgnoredPorts = func() []int64 { return []int64{80} }
+	now := time.Now()
+	c.Reconcile(context.Background(), mirroredSnapshot(tcp("0.0.0.0", 22)), nil, now)
+	if s := c.Status(); s.Mappings[0].State != "blocked" || s.Mirrored == nil || s.Mirrored.Ports[0].Verdict != "firewall-not-checked" {
+		t.Errorf("%+v", s)
+	}
+	taken.Close()
+	c.Reconcile(context.Background(), mirroredSnapshot(tcp("0.0.0.0", 22)), nil, now.Add(2*time.Second))
+	if s := c.Status(); s.Mappings[0].State != "forwarded" {
+		t.Errorf("not retried: %+v", s)
+	}
+	c.IgnoredPorts = func() []int64 { return []int64{22} }
+	c.Reconcile(context.Background(), mirroredSnapshot(tcp("0.0.0.0", 22)), nil, now.Add(4*time.Second))
+	if s := c.Status(); s.Mappings[0].State != "ignored-port" || len(s.Proxies) != 0 {
+		t.Errorf("ignoredPorts: %+v", s)
 	}
 }

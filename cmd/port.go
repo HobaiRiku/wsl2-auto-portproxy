@@ -170,11 +170,16 @@ func (ops portOperations) allow(cmd *cobra.Command, t target) error {
 	}
 	return dispatch(report.Mode, map[string]func() error{
 		ports.NAT: func() error {
-			return ops.changeConfig(cmd, c, t, func(cfg config.Config) (ports.Change, error) {
+			return ops.changeConfig(cmd, c, t, natText(t), func(cfg config.Config) (ports.Change, error) {
 				return ports.AllowConfig(cfg, t.protocol, int64(t.port), t.sources)
 			})
 		},
 		ports.Mirrored: func() error {
+			if m := mapping(report, t); m != nil {
+				return ops.changeMapping(cmd, c, t, *m, func(cfg config.Config) (ports.Change, error) {
+					return ports.AllowConfig(cfg, t.protocol, int64(t.port), t.sources)
+				})
+			}
 			notes, err := checkDirect(report, t)
 			if err != nil {
 				return err
@@ -194,13 +199,29 @@ func (ops portOperations) revoke(cmd *cobra.Command, t target) error {
 	}
 	return dispatch(report.Mode, map[string]func() error{
 		ports.NAT: func() error {
-			return ops.changeConfig(cmd, c, t, func(cfg config.Config) (ports.Change, error) {
+			return ops.changeConfig(cmd, c, t, natText(t), func(cfg config.Config) (ports.Change, error) {
 				return ports.RevokeConfig(cfg, t.protocol, int64(t.port))
 			})
 		},
-		ports.Mirrored: func() error { return ops.asAdministrator(cmd, "revoke", t) },
+		ports.Mirrored: func() error {
+			m := mapping(report, t)
+			if m == nil {
+				return ops.asAdministrator(cmd, "revoke", t)
+			}
+			err := ops.changeMapping(cmd, c, t, *m, func(cfg config.Config) (ports.Change, error) {
+				return ports.RevokeConfig(cfg, t.protocol, int64(t.port))
+			})
+			rule := slices.ContainsFunc(report.Rules, func(r ports.Rule) bool { return r.Protocol == t.protocol && r.Port == int64(t.port) })
+			if err != nil || !rule {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "There is also a Hyper-V firewall rule of wslpp for this port number.")
+			return ops.asAdministrator(cmd, "revoke", t)
+		},
 	})
 }
+
+func natText(t target) string { return "WSL uses NAT, so wslpp forwards " + t.String() + "." }
 
 func dispatch(mode string, actions map[string]func() error) error {
 	action, known := actions[mode]
@@ -211,11 +232,56 @@ func dispatch(mode string, actions map[string]func() error) error {
 }
 
 func findPort(report ports.Report, t target) *ports.Port {
-	i := slices.IndexFunc(report.Ports, func(p ports.Port) bool { return p.Protocol == t.protocol && p.Port == int64(t.port) })
+	i := slices.IndexFunc(report.Ports, func(p ports.Port) bool { return !p.Mapped && p.Protocol == t.protocol && p.Port == int64(t.port) })
 	if i < 0 {
 		return nil
 	}
 	return &report.Ports[i]
+}
+
+// mapping finds the port mapping that a command is about in mirrored mode, or
+// nil when the port belongs to WSL itself.
+func mapping(report ports.Report, t target) *ports.Port {
+	i := slices.IndexFunc(report.Ports, func(p ports.Port) bool { return p.Mapped && p.Protocol == t.protocol && p.Port == int64(t.port) })
+	if i < 0 {
+		return nil
+	}
+	// A WSL service with this number keeps the mapping from opening.
+	if report.Ports[i].Handler != "wslpp" && findPort(report, t) != nil {
+		return nil
+	}
+	return &report.Ports[i]
+}
+
+var mappingRefusals = map[string]string{
+	"reserved":     "Windows never passes the WSL port to WSL in mirrored mode, not even through a mapping; make the service use another port",
+	"chained":      "the WSL port is also the Windows port of another mapping, so wslpp would connect to itself",
+	"management":   "the WSL port is the one wslpp uses for its own management page",
+	"ignored-port": "the WSL port is listed in ignoredPorts in .wslconfig, so Windows programs may use it too",
+	"udp":          "wslpp does not map UDP ports in mirrored mode",
+	"off":          "port mappings are off in mirrored mode",
+}
+
+// mappingNotes explain why a mapping is not open although it is allowed.
+var mappingNotes = map[string]string{
+	"not-listening":     "nothing listens on the WSL port now. The mapping opens as soon as something does.",
+	"loopback-only":     "the service only listens on 127.0.0.1 in WSL, so the mapping stays closed. Have it listen on 0.0.0.0.",
+	"no-ipv4":           "the service does not listen on all IPv4 addresses in WSL, so the mapping stays closed. Have it listen on 0.0.0.0.",
+	"conflict":          "a Windows program uses the WSL port number, so the mapping stays closed.",
+	"blocked":           "the Windows port could not be opened; wslpp keeps trying.",
+	"ports-unreadable":  "the WSL ports could not be read, so the mapping stays closed for now.",
+	"owners-unreadable": "the ports used by Windows programs could not be read, so the mapping stays closed for now.",
+}
+
+func (ops portOperations) changeMapping(cmd *cobra.Command, c *client, t target, m ports.Port, edit func(config.Config) (ports.Change, error)) error {
+	if !m.Changeable() {
+		return fmt.Errorf("the mapping of %s to WSL port %d cannot be opened: %s", t, m.WSLPort, mappingRefusals[m.State])
+	}
+	out := cmd.OutOrStdout()
+	if note := mappingNotes[m.State]; note != "" {
+		fmt.Fprintln(out, "Note: "+note)
+	}
+	return ops.changeConfig(cmd, c, t, fmt.Sprintf("wslpp forwards %s to WSL port %d.", t, m.WSLPort), edit)
 }
 
 // checkDirect refuses a rule that cannot work, and explains one that may not
@@ -238,13 +304,12 @@ func checkDirect(report ports.Report, t target) ([]string, error) {
 		"loopback-only": {"the service only listens on loopback. A rule alone does not make it reachable; have it listen on 0.0.0.0."},
 		"internal-only": {"the service only listens inside WSL. A rule alone does not make it reachable; have it listen on 0.0.0.0."},
 		"conflict":      {"a Windows program also uses this port, so connections may not reach WSL."},
-		"not-listening": {"nothing listens on this port in WSL now, and a Windows program uses it."},
 	}[p.State], nil
 }
 
 // changeConfig edits the allowlist through the running wslpp, which rejects
 // the edit when the config was changed in the meantime.
-func (ops portOperations) changeConfig(cmd *cobra.Command, c *client, t target, edit func(config.Config) (ports.Change, error)) error {
+func (ops portOperations) changeConfig(cmd *cobra.Command, c *client, t target, how string, edit func(config.Config) (ports.Change, error)) error {
 	out := cmd.OutOrStdout()
 	var doc struct {
 		Revision string          `json:"revision"`
@@ -271,7 +336,7 @@ func (ops portOperations) changeConfig(cmd *cobra.Command, c *client, t target, 
 		fmt.Fprintf(out, "The config already does this for %s; nothing was changed.\n", t)
 		return nil
 	}
-	fmt.Fprintf(out, "WSL uses NAT, so wslpp forwards %s. This changes the wslpp config:\n", t)
+	fmt.Fprintln(out, how+" This changes the wslpp config:")
 	for _, line := range change.Changes {
 		fmt.Fprintln(out, "  - "+line)
 	}
@@ -492,6 +557,9 @@ func printPorts(out io.Writer, report ports.Report) error {
 	if report.Mode == ports.Mirrored {
 		fmt.Fprintln(out, "WHO MAY CONNECT is what the firewall rules say. It was not tested from another device.")
 	}
+	for _, note := range mappingFooter(report.Ports) {
+		fmt.Fprintln(out, note)
+	}
 	if note := firewallNotes[report.Firewall.State]; note != "" {
 		fmt.Fprintln(out, note)
 	}
@@ -534,4 +602,18 @@ func accessText(p ports.Port) string {
 		}
 	}
 	return strings.Join(parts, "; ")
+}
+
+// mappingFooter explains what is special about mappings in mirrored mode.
+func mappingFooter(list []ports.Port) []string {
+	var out []string
+	if slices.ContainsFunc(list, func(p ports.Port) bool { return p.Mapped && p.Handler == "wslpp" }) {
+		out = append(out, "For ports handled by wslpp, the allowlist decides. The WSL service sees every client as 127.0.0.1.")
+	}
+	for _, p := range list {
+		if slices.Contains(p.Reasons, "direct-open") {
+			out = append(out, fmt.Sprintf("WARNING: the allowlist of %s %d can be bypassed: the firewall also lets other devices connect to WSL port %d directly.", strings.ToUpper(p.Protocol), p.Port, p.WSLPort))
+		}
+	}
+	return out
 }

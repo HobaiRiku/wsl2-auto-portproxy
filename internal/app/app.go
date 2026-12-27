@@ -85,6 +85,8 @@ func Run(ctx context.Context, o Options) error {
 		scanner, distros = real, real.Distros
 	}
 	c := controller.New(r, scanner, logger, port)
+	checker := new(netmode.Checker)
+	c.IgnoredPorts = checker.IgnoredPorts
 	runtimeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
@@ -92,7 +94,7 @@ func Run(ctx context.Context, o Options) error {
 	defer func() { cancel(); <-done }()
 	started := time.Now()
 	program, _ := os.Executable()
-	router := api.New(api.Options{Registry: r, Controller: c, Logs: buffer, Version: o.Version, Started: started, Port: port, DevUI: o.DevUI, Web: web.Handler(), Distros: distros, Network: new(netmode.Checker).Check, Firewall: new(hvfirewall.Reader).View, Program: program})
+	router := api.New(api.Options{Registry: r, Controller: c, Logs: buffer, Version: o.Version, Started: started, Port: port, DevUI: o.DevUI, Web: web.Handler(), Distros: distros, Network: checker.Check, Firewall: new(hvfirewall.Reader).View, Program: program})
 	server := &http.Server{Handler: router, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	if err := atomicfile.Write(filepath.Join(home, "endpoint"), []byte("http://"+o.Listen), 0600); err != nil {
 		return err

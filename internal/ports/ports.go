@@ -1,7 +1,8 @@
 // Package ports answers one question for both network modes: which ports can
 // other devices use, and who may connect. In NAT mode wslpp forwards and the
 // allowlist decides; in mirrored mode WSL receives connections itself and the
-// Hyper-V firewall decides. Nothing here changes anything.
+// Hyper-V firewall decides, except for port mappings, which work as in NAT mode.
+// Nothing here changes anything.
 package ports
 
 import (
@@ -36,7 +37,7 @@ type Report struct {
 }
 
 // Port is one port as other devices see it. State is the planner's decision in
-// NAT mode and the verdict in mirrored mode. Access is who may connect:
+// NAT mode and for mappings, and otherwise the verdict in mirrored mode. Access is who may connect:
 // everyone, limited (Sources), local, none or unknown. In mirrored mode it only
 // states what the rules say, not that a connection was tried.
 type Port struct {
@@ -51,6 +52,10 @@ type Port struct {
 	Reasons   []string               `json:"reasons"`
 	Owners    []reachability.Owner   `json:"owners"`
 	Firewall  *hvfirewall.Access     `json:"firewall,omitempty"`
+	// Mapped is a port mapping in mirrored mode. The config decides about it,
+	// not the Hyper-V firewall. Its reason direct-open means that the WSL port
+	// can also be reached without wslpp, past the allowlist.
+	Mapped bool `json:"mapped"`
 	// Rule reports that wslpp added a firewall rule for the port.
 	Rule bool `json:"rule"`
 	// UnusedAllowlist is an allowlist entry that has no effect in mirrored mode.
@@ -73,7 +78,7 @@ type Firewall struct {
 	CheckedAt   *time.Time `json:"checkedAt,omitempty"`
 	LocalPolicy bool       `json:"localRulesIgnored"`
 	// ProgramRule is present, missing or unknown. It is the Windows Firewall
-	// rule install adds for this program, which NAT forwarding relies on.
+	// rule install adds for this program, which all ports that it forwards rely on.
 	ProgramRule  string `json:"programRule"`
 	CheckCommand string `json:"checkCommand"`
 }
@@ -105,6 +110,7 @@ func Build(status controller.Status, c config.Config, view hvfirewall.View, prog
 			for _, p := range m.Ports {
 				out.Ports = append(out.Ports, direct(p, c, view, subnet))
 			}
+			out.Ports = withMappings(out.Ports, status.Mappings, c, subnet)
 		}
 	}
 	if view.Policy != nil {
@@ -182,10 +188,6 @@ func SourceText(n *net.IPNet) string {
 
 func forwarded(status controller.Status, c config.Config, subnet string) []Port {
 	out := []Port{}
-	loopbackOnly := !slices.ContainsFunc(c.ListenAddress.Hosts(), func(host string) bool {
-		addr, err := netip.ParseAddr(host)
-		return err != nil || !addr.IsLoopback()
-	})
 	for _, d := range status.Discovered {
 		locals := d.Local
 		if len(locals) == 0 {
@@ -193,29 +195,92 @@ func forwarded(status controller.Status, c config.Config, subnet string) []Port 
 		}
 		for _, local := range locals {
 			p := Port{Protocol: d.Protocol, Port: local, WSLPort: d.Port, Addresses: []reachability.Address{}, State: d.Decision, Access: "none", Sources: []string{}, Reasons: []string{}, Owners: []reachability.Owner{}}
-			sources, limited := allowlist(c, d.Protocol, local)
-			if d.Decision == "forwarded" || d.Decision == "partial" {
-				p.Handler, p.Access = "wslpp", "everyone"
-				if limited {
-					p.Access, p.Sources = "limited", sources
-				}
-				if loopbackOnly || limited && len(sources) == 0 {
-					p.Access = "local"
-				}
-			}
-			if d.Decision != "udp-disabled" { // the command does not turn UDP on
-				p.Commands.Allow = hvfirewall.AllowCommand(d.Protocol, int(local), suggestion(sources, subnet))
-			}
-			if p.Access == "everyone" || p.Access == "limited" {
-				p.Commands.Revoke = hvfirewall.RevokeCommand(d.Protocol, int(local))
-			}
+			p.proxied(c, subnet, d.Decision != "udp-disabled") // the command does not turn UDP on
 			out = append(out, p)
 		}
 	}
-	slices.SortStableFunc(out, func(a, b Port) int {
+	sortPorts(out)
+	return out
+}
+
+func sortPorts(list []Port) {
+	slices.SortStableFunc(list, func(a, b Port) int {
 		return cmp.Or(strings.Compare(a.Protocol, b.Protocol), cmp.Compare(a.Port, b.Port))
 	})
-	return out
+}
+
+// proxied fills in who may use a port that wslpp handles.
+func (p *Port) proxied(c config.Config, subnet string, allow bool) {
+	sources, limited := allowlist(c, p.Protocol, p.Port)
+	if p.State == "forwarded" || p.State == "partial" {
+		p.Handler, p.Access = "wslpp", "everyone"
+		if limited {
+			p.Access, p.Sources = "limited", sources
+		}
+		if listensOnLoopbackOnly(c) || limited && len(sources) == 0 {
+			p.Access = "local"
+		}
+	}
+	if allow {
+		p.Commands.Allow = hvfirewall.AllowCommand(p.Protocol, int(p.Port), suggestion(sources, subnet))
+	}
+	if p.Access == "everyone" || p.Access == "limited" {
+		p.Commands.Revoke = hvfirewall.RevokeCommand(p.Protocol, int(p.Port))
+	}
+}
+
+func listensOnLoopbackOnly(c config.Config) bool {
+	return !slices.ContainsFunc(c.ListenAddress.Hosts(), func(host string) bool {
+		addr, err := netip.ParseAddr(host)
+		return err != nil || !addr.IsLoopback()
+	})
+}
+
+// allowable are the states of a mapping in which its allowlist matters, now or
+// once the reason has gone.
+var allowable = []string{"forwarded", "partial", "blocked", "ignored", "not-listening", "loopback-only", "no-ipv4", "conflict", "ports-unreadable", "owners-unreadable"}
+
+// Changeable reports whether the config can open or limit this mapping.
+func (p Port) Changeable() bool { return p.Mapped && slices.Contains(allowable, p.State) }
+
+// withMappings adds a row per port mapping. A mapping to the same number needs
+// none: the port is there already, handled by WSL.
+func withMappings(list []Port, mappings []controller.Mapping, c config.Config, subnet string) []Port {
+	if len(mappings) == 0 {
+		return list
+	}
+	find := func(protocol string, port int64) *Port {
+		i := slices.IndexFunc(list, func(p Port) bool { return !p.Mapped && p.Protocol == protocol && p.Port == port })
+		if i < 0 {
+			return nil
+		}
+		return &list[i]
+	}
+	rows := []Port{}
+	for _, m := range mappings {
+		target := find(m.Protocol, m.WSLPort)
+		if m.State == "same-number" {
+			if target != nil {
+				target.Reasons = append(target.Reasons, "same-number")
+			}
+			continue
+		}
+		// The allowlist entry belongs to the mapping, not to a WSL port that
+		// happens to have the number.
+		if p := find(m.Protocol, m.Port); p != nil {
+			p.UnusedAllowlist = nil
+		}
+		p := Port{Protocol: m.Protocol, Port: m.Port, WSLPort: m.WSLPort, Mapped: true, State: m.State, Access: "none", Addresses: []reachability.Address{}, Sources: []string{}, Reasons: []string{}, Owners: m.Owners}
+		p.proxied(c, subnet, slices.Contains(allowable, m.State))
+		_, limited := allowlist(c, m.Protocol, m.Port)
+		if limited && p.Handler == "wslpp" && target != nil && (target.Access == "everyone" || target.Access == "limited") {
+			p.Reasons = append(p.Reasons, "direct-open")
+		}
+		rows = append(rows, p)
+	}
+	list = append(list, rows...)
+	sortPorts(list)
+	return list
 }
 
 func suggestion(sources []string, subnet string) []string {
@@ -259,10 +324,7 @@ func direct(m reachability.Port, c config.Config, view hvfirewall.View, subnet s
 		rule, err := view.Policy.Find(m.Protocol, int(m.Port))
 		p.Rule = err == nil && rule != nil
 	}
-	if m.Verdict == "not-listening" {
-		p.Handler = ""
-	}
-	if slices.Contains(unreachable, m.Verdict) || m.Verdict == "not-listening" {
+	if slices.Contains(unreachable, m.Verdict) {
 		p.Access = "none"
 		p.Commands = commands(p, sources, subnet, false)
 		return p
@@ -327,7 +389,7 @@ func own(p hvfirewall.Policy, report Report) []Rule {
 			Name: r.Name, Protocol: protocol, Port: int64(port), Sources: sources,
 			Enabled: strings.EqualFold(r.Enabled, "True"),
 			Listening: slices.ContainsFunc(report.Ports, func(l Port) bool {
-				return l.Protocol == protocol && l.Port == int64(port) && l.State != "not-listening"
+				return l.Protocol == protocol && l.Port == int64(port) && !l.Mapped
 			}),
 			Revoke: revoke,
 		})

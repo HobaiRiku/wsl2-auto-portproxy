@@ -5,11 +5,12 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 )
 
-// Entry is one networkingMode line.
+// Entry is one line that sets a value.
 type Entry struct {
 	Section string // lower case, empty before the first section
 	Value   string
@@ -24,7 +25,27 @@ type Entry struct {
 func (e Entry) Effective() bool { return e.Section == "wsl2" || e.Section == "experimental" }
 
 // NetworkingModes returns every networkingMode line in file order.
-func NetworkingModes(data []byte) ([]Entry, error) {
+func NetworkingModes(data []byte) ([]Entry, error) { return lines(data, "networkingMode") }
+
+// IgnoredPorts returns every port listed in ignoredPorts, wherever it is set:
+// a port too many only means that wslpp does not forward to it.
+func IgnoredPorts(data []byte) ([]int64, error) {
+	entries, err := lines(data, "ignoredPorts")
+	if err != nil {
+		return nil, err
+	}
+	var ports []int64
+	for _, e := range entries {
+		for _, text := range strings.Split(e.Value, ",") {
+			if port, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64); err == nil {
+				ports = append(ports, port)
+			}
+		}
+	}
+	return ports, nil
+}
+
+func lines(data []byte, setting string) ([]Entry, error) {
 	text, err := decode(data)
 	if err != nil {
 		return nil, err
@@ -42,7 +63,7 @@ func NetworkingModes(data []byte) ([]Entry, error) {
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
-		if !ok || !strings.EqualFold(strings.TrimSpace(key), "networkingMode") {
+		if !ok || !strings.EqualFold(strings.TrimSpace(key), setting) {
 			continue
 		}
 		value = strings.Trim(strings.TrimSpace(value), `"`)

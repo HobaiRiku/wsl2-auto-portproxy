@@ -185,7 +185,7 @@ func Execute(version string) error {
 		var mirrored *reachability.Report
 		var access *ports.Report
 		if state.State == "running" && state.NetworkMode == "mirrored" {
-			report := reachability.Check(state, nil)
+			report := reachability.Check(state)
 			mirrored = &report
 			readCtx, cancelRead := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancelRead()

@@ -45,6 +45,34 @@ func ReadHost() Host {
 	return host
 }
 
+// Holders returns the Windows processes that use a port. It is meant to be
+// called before every connection, so it reads no process names.
+func Holders(protocol string, port int64) ([]uint32, error) {
+	proc, class := getExtendedTCPTable, uintptr(tcpTableOwnerPIDListener)
+	layouts := map[uintptr]tableLayout{windows.AF_INET: tcp4Layout, windows.AF_INET6: tcp6Layout}
+	if protocol == "udp" {
+		proc, class = getExtendedUDPTable, udpTableOwnerPID
+		layouts = map[uintptr]tableLayout{windows.AF_INET: udp4Layout, windows.AF_INET6: udp6Layout}
+	}
+	var out []uint32
+	for family, layout := range layouts {
+		table, err := readTable(proc, family, class)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := layout.parse(table)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			if row.Port == port {
+				out = append(out, row.PID)
+			}
+		}
+	}
+	return out, nil
+}
+
 func windowsListeners() ([]WindowsListener, error) {
 	var out []WindowsListener
 	var failures []error

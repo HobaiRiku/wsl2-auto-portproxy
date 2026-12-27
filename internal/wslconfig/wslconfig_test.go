@@ -48,3 +48,15 @@ func TestNetworkingModes(t *testing.T) {
 		t.Fatal("accepted UTF-16 without a BOM")
 	}
 }
+
+func TestIgnoredPorts(t *testing.T) {
+	for text, want := range map[string][]int64{
+		"": nil, "[wsl2]\nmemory=4GB": nil,
+		"[experimental]\nignoredPorts=3000,9000, 9090 # why\n":              {3000, 9000, 9090},
+		"[wsl2]\nIGNOREDPORTS = \"80\"\n[experimental]\nignoredPorts=81,x,": {80, 81},
+	} {
+		if got, err := IgnoredPorts([]byte(text)); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: %v %v", text, got, err)
+		}
+	}
+}

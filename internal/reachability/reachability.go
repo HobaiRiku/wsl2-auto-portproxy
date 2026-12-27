@@ -23,8 +23,7 @@ type Report struct {
 
 // Port has one verdict and everything that was found. Verdicts, by priority:
 // reserved, loopback-only, internal-only, conflict, unknown, and
-// firewall-not-checked when no problem was found. not-listening is a mapped
-// port that a Windows program holds while nothing listens in WSL.
+// firewall-not-checked when no problem was found.
 //
 // Reasons are the same codes plus owner-unknown, listeners-unreadable,
 // addresses-unreadable, interface-bound, limited-address and ipv6-only.
@@ -53,12 +52,6 @@ type Owner struct {
 	Confirmed bool     `json:"confirmed"`
 }
 
-// Mapped is the WSL side of a configured port mapping.
-type Mapped struct {
-	Protocol string
-	Port     int64
-}
-
 // reserved ports are never delivered to Linux, per Microsoft's WSL
 // troubleshooting page.
 var reserved = map[string][]int64{
@@ -76,7 +69,7 @@ var systemHosts = []string{
 }
 
 // Check judges every listener of a mirrored-mode scan.
-func Check(s service.Snapshot, mapped []Mapped) Report {
+func Check(s service.Snapshot) Report {
 	report := Report{Ports: []Port{}, PortsError: s.ListenersError, ListenersError: s.Host.ListenersError, AddressesError: s.Host.AddressesError}
 	if s.ListenersError != "" {
 		return report
@@ -96,15 +89,6 @@ func Check(s service.Snapshot, mapped []Mapped) Report {
 	for k, addresses := range ports {
 		report.Ports = append(report.Ports, judge(k.protocol, k.port, addresses, s.Host))
 	}
-	for _, m := range mapped {
-		k := key{m.Protocol, m.Port}
-		owners := ownersOf(m.Protocol, m.Port, s.Host.Listeners)
-		if _, listening := ports[k]; listening || len(owners) == 0 {
-			continue
-		}
-		ports[k] = nil // several mappings may share one target
-		report.Ports = append(report.Ports, Port{Protocol: m.Protocol, Port: m.Port, Addresses: []Address{}, Verdict: "not-listening", Reasons: ownerReasons(owners), Owners: owners})
-	}
 	slices.SortFunc(report.Ports, func(a, b Port) int {
 		if a.Protocol != b.Protocol {
 			return strings.Compare(a.Protocol, b.Protocol)
@@ -112,6 +96,20 @@ func Check(s service.Snapshot, mapped []Mapped) Report {
 		return int(a.Port - b.Port)
 	})
 	return report
+}
+
+// Reserved reports whether Windows keeps the inbound traffic of a port.
+func Reserved(protocol string, port int64) bool { return slices.Contains(reserved[protocol], port) }
+
+// AddressesOf lists where a WSL port listens.
+func AddressesOf(s service.Snapshot, protocol string, port int64) []Address {
+	out := []Address{}
+	for _, l := range s.Listeners {
+		if l.Protocol == protocol && l.Port == port {
+			out = append(out, classify(l, s.Host))
+		}
+	}
+	return out
 }
 
 func classify(l service.Listener, host service.Host) Address {
@@ -173,13 +171,13 @@ func judge(protocol string, port int64, addresses []Address, host service.Host) 
 		return slices.ContainsFunc(addresses, func(a Address) bool { return slices.Contains(scopes, a.Scope) })
 	}
 	external := has("wildcard", "windows", "interface", "unknown")
-	owners := ownersOf(protocol, port, host.Listeners)
+	owners := OwnersOf(protocol, port, host.Listeners)
 	reasons := []string{}
 	for _, rule := range []struct {
 		code    string
 		applies bool
 	}{
-		{"reserved", slices.Contains(reserved[protocol], port)},
+		{"reserved", Reserved(protocol, port)},
 		{"loopback-only", !external && !has("internal")},
 		{"internal-only", !external && has("internal")},
 	} {
@@ -230,7 +228,8 @@ func ownerReasons(owners []Owner) []string {
 	return []string{"owner-unknown"}
 }
 
-func ownersOf(protocol string, port int64, listeners []service.WindowsListener) []Owner {
+// OwnersOf lists the Windows processes that use a port.
+func OwnersOf(protocol string, port int64, listeners []service.WindowsListener) []Owner {
 	owners := []Owner{}
 	for _, l := range listeners {
 		if l.Protocol != protocol || l.Port != port {

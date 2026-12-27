@@ -11,14 +11,14 @@ On Windows 11 22H2 or later, try WSL's built-in mirrored networking mode first, 
 - Automatic TCP forwarding, plus opt-in UDP forwarding
 - Custom port mappings and ignored ports, applied without a restart
 - Client IP allowlist per port
-- In mirrored mode: shows what the firewall does with each WSL port, and allows single ports on request
+- In mirrored mode: shows what the firewall does with each WSL port, allows single ports on request, and forwards TCP port mappings
 - Switches WSL between NAT and mirrored mode, checks the result, and goes back if it fails
 - Web interface (English / 中文 / 日本語)
 - Runs in the background from Windows startup, with no password needed by default
 
 ## Requirements
 
-- Windows on x64 or ARM64, with a WSL 2 distribution using the default NAT networking. In [mirrored mode](#use-wslpp-in-mirrored-mode), wslpp does not forward, but helps with the firewall. Other modes are not supported.
+- Windows on x64 or ARM64, with a WSL 2 distribution using the default NAT networking. In [mirrored mode](#use-wslpp-in-mirrored-mode), wslpp only forwards TCP port mappings, and helps with the firewall for all other ports. Other modes are not supported.
 - The `ip` and `ss` commands in that distribution. Both come from `iproute2`, which many distributions preinstall.
 - Services in WSL must listen on `0.0.0.0`, `[::]` or the distribution's `eth0` address. Services that only listen on `127.0.0.1` are not forwarded.
 
@@ -175,6 +175,7 @@ These commands need a running wslpp, except `clean`. The port is always the one 
 | Without `allow` | **Open to everyone** | Usually blocked by the firewall |
 
 - `--from` takes an IP address or subnet and can be repeated. `--from any` opens the port to every IPv4 and IPv6 source, on public networks too. IPv4 entries do not allow IPv6 sources.
+- In mirrored mode, a [mapped port](#port-mappings-in-mirrored-mode) works as in the NAT column, because wslpp forwards it.
 - `revoke` only undoes what wslpp did. If another rule still allows the port, it says so and leaves that rule alone.
 - `clean` removes every Hyper-V rule wslpp added, in any network mode. `uninstall` does the same; [if it can't](#if-uninstall-cannot-remove-the-firewall-rules), it tells you and continues.
 - `allow` and `revoke` refuse to run while WSL is stopped, because the network mode is then unknown.
@@ -198,7 +199,7 @@ IPv4 and IPv6 are opened separately. If one is taken by another program, or this
 - **Mirrored mode** replaces WSL's NAT network. Your Windows network interfaces are mirrored into Linux, so other devices connect to WSL directly.
 - **NAT + wslpp** keeps WSL's default network. wslpp listens on Windows and relays traffic to WSL.
 
-Use one or the other: wslpp does not forward ports when WSL is in mirrored mode. It can still [show and allow ports](#use-wslpp-in-mirrored-mode) there.
+In mirrored mode, WSL receives its ports itself, so wslpp does not forward them. It can still [show and allow ports, and map a TCP port to a different number](#use-wslpp-in-mirrored-mode) there.
 
 ### Mirrored mode compared with NAT + wslpp
 
@@ -208,8 +209,8 @@ Use one or the other: wslpp does not forward ports when WSL is in mirrored mode.
 | Access from other devices | Direct, at your PC's address | Relayed by wslpp, at your PC's address |
 | Firewall | Allow inbound ports in the Hyper-V firewall, by hand or with `wslpp port allow` | `install` adds one Windows Firewall rule for wslpp |
 | IPv6 and multicast | Supported | Relays to WSL over IPv4, and listens on IPv4 by default (IPv6 with [`listenAddress`](#configuration)); no multicast |
-| Different port number on Windows | No built-in setting | Yes, with `predefined` |
-| Limit client IPs per port | Yes, with Hyper-V firewall rules | Yes, with `allowlist` |
+| Different port number on Windows | No built-in setting; for TCP, run wslpp with `predefined` | Yes, with `predefined` |
+| Limit client IPs per port | Yes, with Hyper-V firewall rules (`allowlist` for ports mapped by wslpp) | Yes, with `allowlist` |
 | Extra background process | None | wslpp |
 
 ### Drawbacks of mirrored mode
@@ -275,12 +276,24 @@ The web interface explains the effects and shows these commands, but cannot run 
 
 ### Use wslpp in mirrored mode
 
-In mirrored mode, `predefined` and `allowlist` have no effect. Instead, the web interface and `wslpp port list` show each port listening in WSL and what may keep other devices out: services that only listen on loopback or inside WSL, reserved ports, ports also used by a Windows program, and the Hyper-V firewall.
+For ports that WSL receives itself, `allowlist` has no effect. The web interface and `wslpp port list` show each port listening in WSL and what may keep other devices out: services that only listen on loopback or inside WSL, reserved ports, ports also used by a Windows program, and the Hyper-V firewall.
 
 - **The result comes from the rules on this PC and is not tested from another device.** Routers and third-party firewalls are not checked. If the firewall cannot be read, the port is shown as unknown.
 - Some rules apply to all virtual machines, usually because Windows Firewall rules are merged into the Hyper-V firewall. wslpp counts them; on one machine (Windows 11 26100, WSL 2.4.11) such a rule was confirmed to open a WSL port.
 - `wslpp port allow` creates rules named like `wslpp-tcp-8080`, and only changes or removes rules that it added.
-- wslpp cannot change a port's number in mirrored mode yet. This is planned for TCP, then UDP. UDP will have a limit: between Windows and WSL, datagrams larger than 1472 bytes are lost.
+
+#### Port mappings in mirrored mode
+
+wslpp forwards the TCP mappings in `predefined` that change the number. For example, `"666:22"` lets other devices use port 666 for SSH while port 22 stays closed in the Hyper-V firewall. `allowlist` applies to port 666 as in NAT mode, and no Hyper-V rule is needed. **Mappings left in the config from NAT mode are opened too.** UDP mappings are not supported in mirrored mode yet.
+
+- **The WSL service sees every client as `127.0.0.1`.** A service that trusts this PC, such as a database that needs no password locally, then trusts every device that can reach the mapping. Limit the clients with `allowlist`.
+- `allowlist` only covers the mapped port. If the firewall also lets devices connect to the WSL port directly, they get past it. wslpp shows a warning when it sees this.
+- A mapping is only open while the service listens on `0.0.0.0` (or on `[::]` including IPv4) in WSL. A service that only listens on `127.0.0.1` is not forwarded, as in NAT mode.
+- A mapping closes when a Windows program uses the WSL port number, so that other devices are not connected to that program. wslpp checks this at every scan and before every connection. A very short gap remains between the check and the connection.
+- Not possible: mappings with the same number on both sides (not needed, WSL has the port on Windows already), to a [reserved port](#drawbacks-of-mirrored-mode), to a port in `ignoredPorts`, or to the Windows port of another mapping.
+- While a mapping is open, a WSL program cannot use its Windows port number.
+
+#### Check the network mode
 
 To see which network mode WSL uses, and why it may differ from `.wslconfig`, run this in your own terminal. It only reads settings and never starts WSL:
 
@@ -292,7 +305,7 @@ To see which network mode WSL uses, and why it may differ from `.wslconfig`, run
 
 ### Which to choose
 
-Choose mirrored mode if you have Windows 11 22H2 or later, need IPv6 or multicast, or don't want another program running, and none of the drawbacks affect you. Choose NAT + wslpp if you have an older Windows version, need different port numbers on Windows, want new ports opened automatically, or run into a mirrored mode problem.
+Choose mirrored mode if you have Windows 11 22H2 or later, need IPv6 or multicast, or don't want another program running, and none of the drawbacks affect you. Choose NAT + wslpp if you have an older Windows version, need different UDP port numbers on Windows, want new ports opened automatically, or run into a mirrored mode problem.
 
 Another option is [WSLHostPatcher](https://github.com/CzBiX/WSLHostPatcher), a third-party tool that patches `wslhost.exe` to listen on all interfaces. It must be run each time WSL starts, and antivirus software may flag it.
 

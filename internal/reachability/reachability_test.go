@@ -60,7 +60,7 @@ func TestVerdicts(t *testing.T) {
 		{"wildcard needs no addresses", any80, service.Host{AddressesError: "denied"}, "firewall-not-checked", []string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := Check(service.Snapshot{Listeners: tc.listeners, Host: tc.host}, nil)
+			got := Check(service.Snapshot{Listeners: tc.listeners, Host: tc.host})
 			if len(got.Ports) != 1 || got.Ports[0].Verdict != tc.verdict || !reflect.DeepEqual(got.Ports[0].Reasons, tc.reasons) {
 				t.Fatalf("%+v", got.Ports)
 			}
@@ -90,19 +90,9 @@ func TestAddressDetails(t *testing.T) {
 	}
 }
 
-func TestMappedPortHeldByWindows(t *testing.T) {
-	s := service.Snapshot{
-		Listeners: []service.Listener{listener("tcp", "0.0.0.0", 22)},
-		Host:      service.Host{Listeners: []service.WindowsListener{windowsListener("tcp", 8080, 900, "node.exe"), windowsListener("tcp", 9000, 4, "System")}},
-	}
-	mapped := []Mapped{{"tcp", 8080}, {"tcp", 8080}, {"tcp", 9000}, {"tcp", 22}, {"tcp", 3000}}
-	got := Check(s, mapped).Ports
-	if len(got) != 3 || got[1].Port != 8080 || got[1].Verdict != "not-listening" || got[1].Reasons[0] != "conflict" || got[2].Reasons[0] != "owner-unknown" {
-		t.Fatalf("%+v", got)
-	}
-	// Without the WSL list, "not listening" would be a guess.
-	s.ListenersError = "no ss"
-	if got := Check(s, mapped); len(got.Ports) != 0 || got.PortsError != "no ss" {
+func TestUnreadableWSLPortsAreNotListed(t *testing.T) {
+	s := service.Snapshot{Listeners: []service.Listener{listener("tcp", "0.0.0.0", 22)}, ListenersError: "no ss"}
+	if got := Check(s); len(got.Ports) != 0 || got.PortsError != "no ss" {
 		t.Fatalf("%+v", got)
 	}
 }

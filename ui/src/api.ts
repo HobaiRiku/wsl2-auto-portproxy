@@ -40,6 +40,8 @@ export interface PortRow {
   reasons: string[]
   owners: { pid: number; process?: string; addresses: string[]; confirmed: boolean }[]
   firewall?: FirewallAccess
+  // A port mapping in mirrored mode: the config decides, not the firewall.
+  mapped: boolean
   rule: boolean
   unusedAllowlist?: string[]
   commands: { allow?: string; revoke?: string; powershell?: string }

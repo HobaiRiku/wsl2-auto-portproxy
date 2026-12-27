@@ -15,21 +15,25 @@ const firewall = computed(() => report.value?.firewall)
 const dialog = ref<DialogRequest | null>(null)
 const selected = ref('')
 
-const key = (row: PortRow) => `${row.protocol}/${row.port}/${row.wslPort}/${row.state}`
-const proxies = (row: PortRow) => (service.status?.proxies || []).filter((p) => p.protocol === row.protocol && p.listen.endsWith(`:${row.port}`))
+const key = (row: PortRow) => `${row.protocol}/${row.port}/${row.wslPort}/${row.mapped}/${row.state}`
+const proxies = (row: PortRow) => (mirrored.value && !row.mapped ? [] : service.status?.proxies || []).filter((p) => p.protocol === row.protocol && p.listen.endsWith(`:${row.port}`))
 const details = computed(() => {
   const row = report.value?.ports.find((r) => key(r) === selected.value)
   return row ? proxies(row) : []
 })
 // A firewall verdict is never shown as a success: it was not tested.
 const stateTypes: Record<string, 'success' | 'default' | 'info' | 'warning' | 'error'> = {
-  forwarded: 'success', partial: 'warning', blocked: 'warning', 'not-listening': 'warning', conflict: 'warning',
+  forwarded: 'success', chained: 'error', management: 'error', 'ignored-port': 'error', off: 'default', udp: 'default', 'no-ipv4': 'warning', 'ports-unreadable': 'warning', 'owners-unreadable': 'warning', partial: 'warning', blocked: 'warning', 'not-listening': 'warning', conflict: 'warning',
   reserved: 'error', 'loopback-only': 'warning', 'internal-only': 'warning', 'firewall-blocked': 'warning', 'firewall-partial': 'info', 'firewall-allowed': 'info'
 }
-const stateText = (row: PortRow) => t(mirrored.value ? `mirrored.verdictText.${row.state}` : `decision.${row.state}`)
+// Mappings have their own notes only where the state alone does not explain it.
+const noted = ['blocked', 'loopback-only', 'no-ipv4', 'conflict', 'reserved', 'chained', 'ignored-port']
+const group = (row: PortRow) => (row.mapped ? 'mapping.state' : mirrored.value ? 'mirrored.verdictText' : 'decision')
+const stateText = (row: PortRow) => t(`${group(row)}.${row.state}`)
 const access = (row: PortRow) => (row.access === 'limited' && row.sources.length ? row.sources.join(', ') : t(`ports.access.${row.access}`))
 function notes(row: PortRow): string[] {
-  const out = row.reasons.map((reason) => t(`mirrored.reason.${reason}`))
+  const out = row.reasons.map((reason) => t(`mirrored.reason.${reason}`, { port: row.wslPort }))
+  if (row.mapped) return noted.includes(row.state) ? [t(`mapping.note.${row.state}`), ...out] : out
   const f = row.firewall
   if (row.state === 'unknown' && !f && firewall.value?.state !== 'ok') out.push(t('ports.firewallUnread'))
   if (!f) return out
@@ -77,7 +81,7 @@ async function saved() {
     <tr v-for="row in report?.ports || []" :key="key(row)" :class="{ selected: selected === key(row) }">
       <td>{{ row.protocol.toUpperCase() }}</td>
       <td><button v-if="proxies(row).length" class="row-select" :title="t('ports.details')" @click="selected = selected === key(row) ? '' : key(row)">{{ row.port }}</button><template v-else>{{ row.port }}</template></td>
-      <td><template v-if="!mirrored">{{ row.wslPort }}</template><div v-for="a in row.addresses" :key="a.address + a.family">{{ a.address }} <span class="muted tip">{{ t(`mirrored.scope.${a.scope}`) }} · {{ t(`mirrored.family.${a.family}`) }}</span></div></td>
+      <td><template v-if="!mirrored || row.mapped">{{ row.wslPort }}</template><div v-for="a in row.addresses" :key="a.address + a.family">{{ a.address }} <span class="muted tip">{{ t(`mirrored.scope.${a.scope}`) }} · {{ t(`mirrored.family.${a.family}`) }}</span></div></td>
       <td>{{ t(`ports.handledBy.${row.handler || 'none'}`) }}</td>
       <td class="state"><NTag :type="stateTypes[row.state] || 'default'" size="small" :bordered="false">{{ stateText(row) }}</NTag></td>
       <td class="sources-cell">{{ access(row) }}</td>
@@ -87,14 +91,15 @@ async function saved() {
         <p v-if="row.unusedAllowlist" class="error">{{ t('ports.unusedAllowlist', { sources: allowlistText(row.unusedAllowlist) }) }}</p>
         <p v-for="owner in row.owners" :key="owner.pid" class="muted">{{ t('mirrored.owner', { process: owner.process || t('mirrored.unknownProcess'), pid: owner.pid, addresses: owner.addresses.join(', ') }) }}</p>
         <div class="row-actions">
-          <NButton v-if="!mirrored && row.handler === 'wslpp'" size="tiny" @click="dialog = { kind: 'sources', row }">{{ t('ports.setSources') }}</NButton>
-          <NButton v-if="mirrored && row.commands.allow" size="tiny" @click="dialog = { kind: 'allow', row }">{{ t('ports.allow') }}</NButton>
-          <NButton v-if="mirrored && row.commands.revoke" size="tiny" @click="dialog = { kind: 'revoke', row }">{{ t('ports.revoke') }}</NButton>
+          <NButton v-if="row.handler === 'wslpp'" size="tiny" @click="dialog = { kind: 'sources', row }">{{ t('ports.setSources') }}</NButton>
+          <NButton v-if="mirrored && !row.mapped && row.commands.allow" size="tiny" @click="dialog = { kind: 'allow', row }">{{ t('ports.allow') }}</NButton>
+          <NButton v-if="mirrored && !row.mapped && row.commands.revoke" size="tiny" @click="dialog = { kind: 'revoke', row }">{{ t('ports.revoke') }}</NButton>
         </div>
       </td>
     </tr>
     <tr v-if="!report?.ports.length"><td colspan="7" class="empty">{{ emptyMessage }}</td></tr>
   </tbody></table></div>
+  <p v-if="report?.ports.some((row) => row.mapped)" class="muted tip">{{ t('mapping.hint') }}</p>
   <p v-if="mirrored" class="muted tip">{{ t('mirrored.loopbackTip') }}</p>
   <NCard v-if="details.length" :title="t('ports.details')" class="details"><div v-for="proxy in details" :key="proxy.id"><p>{{ proxy.listen }} → {{ proxy.target }}</p><p>{{ t('ports.traffic', { in: proxy.bytesIn, out: proxy.bytesOut, dropped: proxy.dropped }) }}</p></div></NCard>
   <NCard v-if="report && firewall" class="details" :title="t('ports.rulesTitle')">

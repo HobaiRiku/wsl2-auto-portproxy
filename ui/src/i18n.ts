@@ -22,7 +22,7 @@ const zh = {
     unreachable: '暂时无法连接服务',
     configNotApplied: '配置未应用',
     mirroredTitle: '已识别 mirrored 网络',
-    mirroredBody: 'wslpp 在 mirrored 模式下不转发端口，端口映射和访问限制（allowlist）都不生效。请在“端口”页查看各端口的防火墙状态。',
+    mirroredBody: 'mirrored 模式下，wslpp 只转发改号的 TCP 端口映射，其他端口由 WSL 直接接收。请在“端口”页查看各端口的状态。',
     requestFailed: '请求失败 ({status})',
     connectFailed: '服务连接失败'
   },
@@ -93,7 +93,7 @@ const zh = {
     title: '切换到 {mode} 模式',
     stops: '切换会重启 WSL：所有发行版中的服务、终端、容器和编辑器远程会话都会中断，未保存的工作会丢失。Docker Desktop 可能需要手动重启。',
     impact: {
-      mirrored: '切换到 mirrored 后，wslpp 不再转发，端口映射和访问限制（allowlist）不生效，由 Hyper-V 防火墙决定谁能访问。原先通过 wslpp 开放的端口通常需要另外放行。',
+      mirrored: '切换到 mirrored 后，wslpp 只转发改号的 TCP 端口映射（访问限制对它们仍然生效），其他端口由 Hyper-V 防火墙决定谁能访问，原先开放的通常需要另外放行。',
       nat: '切换到 NAT 后，WSL 中监听所有地址的端口会由 wslpp 自动转发并向局域网开放，以后启动的服务也一样。如果只想开放 predefined 中的端口，请先在配置中开启 onlyPredefined。'
     },
     file: '命令只修改 .wslconfig 中的 networkingMode，并保留备份。确认前会列出正在运行的发行版和受影响的端口；如果没有切换成功，会自动还原并再次重启 WSL。',
@@ -101,6 +101,36 @@ const zh = {
     restore: '切换后如果 VPN 或网络不正常，用下面的命令退回：',
     noRestart: '加上 --no-restart 则只修改 .wslconfig，由你自行选择时间运行 wsl --shutdown。',
     unfinished: 'wslpp 的模式切换正在进行，或者中途被打断。如果没有在进行，请在普通 PowerShell 中运行下面的命令还原：'
+  },
+  mapping: {
+    hint: '改号映射由 wslpp 转发，访问限制（allowlist）对它生效。WSL 中的服务看到的来源都是 127.0.0.1，信任本机的服务（如免密码的数据库）会把其他设备也当作本机，请限制来源。检查与连接之间有极短的间隔，期间 Windows 程序若占用目标端口，连接可能进入该程序。',
+    state: {
+      forwarded: '已转发（改号映射）',
+      partial: '部分转发：有监听地址未打开',
+      blocked: '未转发：Windows 端口被占用，自动重试中',
+      'not-listening': '未打开：WSL 中没有监听',
+      'loopback-only': '未打开：服务只监听回环',
+      'no-ipv4': '未打开：服务没有监听所有 IPv4 地址',
+      conflict: '未打开：Windows 程序占用了目标端口',
+      reserved: '不能映射：目标是保留端口',
+      chained: '不能映射：会连回 wslpp',
+      management: '不能映射：目标是管理端口',
+      'ignored-port': '不能映射：在 ignoredPorts 中',
+      ignored: '已忽略（ignore）',
+      off: '未打开：mirrored 下的映射已关闭',
+      udp: '未打开：mirrored 下不支持 UDP 映射',
+      'ports-unreadable': '未打开：无法读取 WSL 端口',
+      'owners-unreadable': '未打开：无法读取 Windows 端口占用'
+    },
+    note: {
+      blocked: 'Windows 端口可能被其他程序或 WSL 中的服务占用，也可能刚释放，wslpp 会继续重试。',
+      'loopback-only': '服务只监听 127.0.0.1，为避免扩大开放范围而不转发。让它监听 0.0.0.0 即可。',
+      'no-ipv4': '服务可能只监听 IPv6、单个地址或网络接口，也可能无法判断。让它监听 0.0.0.0 即可。',
+      conflict: '继续转发会把其他设备连到这个 Windows 程序，因此已停止。',
+      reserved: 'Windows 不会把这个端口的流量转给 WSL，换号映射也不行。请让服务换用其他端口。',
+      chained: '目标端口同时是另一条映射的 Windows 端口。请让映射直接指向服务的端口。',
+      'ignored-port': '.wslconfig 的 ignoredPorts 列出了目标端口，Windows 程序也可能使用它，无法保证连到 WSL。'
+    }
   },
   mirrored: {
     empty: 'WSL 中暂无正在监听的端口。',
@@ -132,8 +162,7 @@ const zh = {
       unknown: '未知',
       'firewall-blocked': '被防火墙阻止',
       'firewall-partial': '防火墙对部分来源放行',
-      'firewall-allowed': '防火墙规则已放行',
-      'not-listening': '已配置映射，但 WSL 中没有监听'
+      'firewall-allowed': '防火墙规则已放行'
     },
     reason: {
       reserved: '这个端口的入站流量由 Windows 保留，不会转给 WSL，添加防火墙规则也没有用。请让服务换用其他端口。',
@@ -145,7 +174,9 @@ const zh = {
       'addresses-unreadable': '无法判断监听地址是否属于 Windows 网卡。',
       'interface-bound': '服务只绑定到 WSL 的一个网络接口，无法判断其他设备能否访问。',
       'limited-address': '服务只在所列的 Windows 网卡地址上监听。',
-      'ipv6-only': '服务只接收 IPv6 连接。'
+      'ipv6-only': '服务只接收 IPv6 连接。',
+      'same-number': '这个端口在 Windows 上号码相同，可以直接访问，不需要映射；是否放行由防火墙决定。',
+      'direct-open': '防火墙也允许其他设备直接连到 WSL 端口 {port}，可以绕过这里的访问限制。如不需要，请撤销对该 WSL 端口的放行。'
     }
   },
   ports: {
@@ -154,7 +185,7 @@ const zh = {
     editRules: '编辑规则',
     protocol: '协议',
     port: '端口',
-    portHint: '其他设备连接时使用的端口号。NAT 下由 wslpp 转发到 WSL 端口；mirrored 下由 WSL 直接接收。',
+    portHint: '其他设备连接时使用的端口号。NAT 下由 wslpp 转发到 WSL 端口；mirrored 下由 WSL 直接接收，改号映射仍由 wslpp 转发。',
     handler: '处理者',
     handledBy: { wslpp: 'wslpp 转发', wsl: 'WSL 直接接收', none: '—' },
     state: '状态',
@@ -167,8 +198,8 @@ const zh = {
     setSources: '设置来源…',
     allow: '放行…',
     revoke: '撤销放行…',
-    mirroredTitle: 'mirrored 模式：由防火墙决定谁能访问',
-    mirroredBody: 'wslpp 不转发，端口映射和访问限制（allowlist）不生效。状态只根据本机的 Hyper-V 防火墙规则判断，没有从其他设备实测；路由器和第三方防火墙不在检查范围内。',
+    mirroredTitle: 'mirrored 模式：WSL 直接接收的端口由防火墙决定谁能访问',
+    mirroredBody: 'wslpp 只转发改号的 TCP 映射，访问限制（allowlist）只对这些映射生效。其他端口的状态根据本机的 Hyper-V 防火墙规则判断，没有从其他设备实测；路由器和第三方防火墙不在检查范围内。',
     firewallUnread: '没有读到防火墙规则，无法判断是否放行。',
     noRule: '没有适用的放行规则，防火墙默认阻止入站连接。',
     onlyProfiles: '只在这些网络类型下放行：{profiles}。',
@@ -186,7 +217,7 @@ const zh = {
       'firewall-off': 'WSL 的 Hyper-V 防火墙已关闭。',
       'profiles-differ': '不同网络类型下的限制不同。'
     },
-    unusedAllowlist: '配置中的访问限制（{sources}）在 mirrored 模式下不起作用。要限制来源，请用防火墙规则放行。',
+    unusedAllowlist: '配置中的访问限制（{sources}）对 WSL 直接接收的端口不起作用。要限制来源，请用防火墙规则放行。',
     rulesTitle: 'wslpp 创建的防火墙规则',
     checkedAt: '检查于 {time}',
     recheck: '重新检查',
@@ -197,8 +228,8 @@ const zh = {
     },
     checkManually: '可在管理员 PowerShell 中运行以下命令查看规则：',
     programRule: {
-      present: 'Windows 防火墙：允许 wslpp 程序入站的规则存在，用于 NAT 下的转发。',
-      missing: 'Windows 防火墙：没有找到允许当前 wslpp 程序入站的规则，NAT 下其他设备可能无法连接转发的端口。前台运行时没有这条规则是正常的；已安装时请先 uninstall 再 install。',
+      present: 'Windows 防火墙：允许 wslpp 程序入站的规则存在，用于 wslpp 转发的端口。',
+      missing: 'Windows 防火墙：没有找到允许当前 wslpp 程序入站的规则，其他设备可能无法连接 wslpp 转发的端口。前台运行时没有这条规则是正常的；已安装时请先 uninstall 再 install。',
       unknown: 'Windows 防火墙：无法确认允许 wslpp 程序入站的规则是否存在。'
     },
     rule: '规则',
@@ -267,7 +298,7 @@ const zh = {
     udp: '转发 UDP',
     udpHint: '默认只转发 TCP。',
     mappings: '端口映射',
-    mappingsHint: 'Windows 端口 → WSL 端口。例如把 Windows 2222 转到 WSL 的 22（SSH）。同号端口无需填写，会自动转发。',
+    mappingsHint: 'Windows 端口 → WSL 端口。例如把 Windows 2222 转到 WSL 的 22（SSH）。NAT 下同号端口无需填写，会自动转发。mirrored 下只有改号的 TCP 映射生效，且服务看到的来源都是 127.0.0.1，请在下方限制来源；保留端口不能映射。',
     windowsPort: 'Windows 端口',
     wslPort: 'WSL 端口',
     delete: '删除',
@@ -317,7 +348,7 @@ const en: Messages = {
     unreachable: 'Cannot reach the service',
     configNotApplied: 'Config not applied',
     mirroredTitle: 'Mirrored networking detected',
-    mirroredBody: 'wslpp does not forward ports in mirrored mode, so port mappings and access limits (allowlist) have no effect. See Ports for what the firewall does with each port.',
+    mirroredBody: 'In mirrored mode, wslpp only forwards TCP port mappings that change the number. WSL receives all other ports directly. See Ports for the state of each port.',
     requestFailed: 'Request failed ({status})',
     connectFailed: 'Cannot connect to the service'
   },
@@ -388,7 +419,7 @@ const en: Messages = {
     title: 'Switch to {mode} mode',
     stops: 'Switching restarts WSL. That ends the services, terminals, containers and remote editor sessions in every distribution, and unsaved work is lost. Docker Desktop may have to be restarted by hand.',
     impact: {
-      mirrored: 'In mirrored mode wslpp forwards nothing, port mappings and the allowlist have no effect, and the Hyper-V firewall decides who can connect. Ports that wslpp opened usually have to be allowed again there.',
+      mirrored: 'In mirrored mode, wslpp only forwards TCP port mappings that change the number, and the allowlist still applies to them. For all other ports the Hyper-V firewall decides who can connect, and ports that were open usually have to be allowed again there.',
       nat: 'In NAT mode wslpp forwards every WSL port that listens on all addresses, which opens it to your network. This includes services you start later. To open only the ports in predefined, turn on onlyPredefined in the config first.'
     },
     file: 'The command only changes networkingMode in .wslconfig and keeps a backup. Before it asks for confirmation, it lists the running distributions and the ports affected. If the switch fails, it puts the file back and restarts WSL once more.',
@@ -396,6 +427,36 @@ const en: Messages = {
     restore: 'If a VPN or the network does not work afterwards, go back with:',
     noRestart: 'With --no-restart, only .wslconfig changes, and you choose when to run wsl --shutdown.',
     unfinished: 'A network mode switch by wslpp is still running or was interrupted. If it is not running, go back by running this in a normal PowerShell window:'
+  },
+  mapping: {
+    hint: 'wslpp forwards mapped ports, and the access limit (allowlist) applies to them. The WSL service sees every client as 127.0.0.1, so a service that trusts this PC, such as a database without a password, trusts other devices too: limit the sources. There is a very short gap between the check and the connection; if a Windows program takes the target port in it, the connection may reach that program.',
+    state: {
+      forwarded: 'Forwarded (port mapping)',
+      partial: 'Partly forwarded: a listen address is not open',
+      blocked: 'Not forwarded: Windows port in use, retrying',
+      'not-listening': 'Closed: nothing listens in WSL',
+      'loopback-only': 'Closed: only listens on loopback',
+      'no-ipv4': 'Closed: not listening on all IPv4 addresses',
+      conflict: 'Closed: a Windows program uses the target port',
+      reserved: 'Cannot map: reserved port',
+      chained: 'Cannot map: would lead back to wslpp',
+      management: 'Cannot map: management port',
+      'ignored-port': 'Cannot map: listed in ignoredPorts',
+      ignored: 'Ignored (ignore)',
+      off: 'Closed: mappings are off in mirrored mode',
+      udp: 'Closed: no UDP mappings in mirrored mode',
+      'ports-unreadable': 'Closed: WSL ports unreadable',
+      'owners-unreadable': 'Closed: Windows port use unreadable'
+    },
+    note: {
+      blocked: 'Another program or a service in WSL may use the Windows port, or it was only just released. wslpp keeps trying.',
+      'loopback-only': 'The service only listens on 127.0.0.1. It is not forwarded, so that it does not become more open than intended. Have it listen on 0.0.0.0.',
+      'no-ipv4': 'The service may only listen on IPv6, one address or one interface, or this could not be determined. Have it listen on 0.0.0.0.',
+      conflict: 'Forwarding would connect other devices to this Windows program, so it is stopped.',
+      reserved: 'Windows never passes this port to WSL, not even through a mapping. Have the service use another port.',
+      chained: 'The target is also the Windows port of another mapping. Point the mapping at the port of the service itself.',
+      'ignored-port': 'ignoredPorts in .wslconfig lists the target, so Windows programs may use it too, and the connection might not reach WSL.'
+    }
   },
   mirrored: {
     empty: 'Nothing is listening in WSL.',
@@ -427,8 +488,7 @@ const en: Messages = {
       unknown: 'Unknown',
       'firewall-blocked': 'Blocked by the firewall',
       'firewall-partial': 'Firewall allows some sources',
-      'firewall-allowed': 'Allowed by firewall rules',
-      'not-listening': 'Mapped, but nothing listens in WSL'
+      'firewall-allowed': 'Allowed by firewall rules'
     },
     reason: {
       reserved: 'Windows keeps inbound traffic on this port and never passes it to WSL, so a firewall rule does not help. Make the service use another port.',
@@ -440,7 +500,9 @@ const en: Messages = {
       'addresses-unreadable': 'It is unclear whether the listen address belongs to a Windows adapter.',
       'interface-bound': 'The service is bound to one WSL network interface, so it is unclear whether other devices can connect.',
       'limited-address': 'The service only listens on the Windows adapter addresses shown.',
-      'ipv6-only': 'The service only accepts IPv6 connections.'
+      'ipv6-only': 'The service only accepts IPv6 connections.',
+      'same-number': 'The port has the same number on Windows, so it needs no mapping. The firewall decides who can connect.',
+      'direct-open': 'The firewall also lets other devices connect to WSL port {port} directly, past the access limit here. If that is not intended, undo what allows that WSL port.'
     }
   },
   ports: {
@@ -449,7 +511,7 @@ const en: Messages = {
     editRules: 'Edit rules',
     protocol: 'Protocol',
     port: 'Port',
-    portHint: 'The port number other devices connect to. With NAT, wslpp forwards it to the WSL port. In mirrored mode, WSL receives it directly.',
+    portHint: 'The port number other devices connect to. With NAT, wslpp forwards it to the WSL port. In mirrored mode, WSL receives it directly, except for mappings that change the number, which wslpp forwards.',
     handler: 'Handled by',
     handledBy: { wslpp: 'wslpp forwards', wsl: 'WSL directly', none: '—' },
     state: 'State',
@@ -462,8 +524,8 @@ const en: Messages = {
     setSources: 'Set sources…',
     allow: 'Allow…',
     revoke: 'Undo allow…',
-    mirroredTitle: 'Mirrored mode: the firewall decides who can connect',
-    mirroredBody: 'wslpp does not forward here, so port mappings and the allowlist have no effect. The state only reflects the Hyper-V firewall rules on this PC. It was not tested from another device, and routers and third-party firewalls are not checked.',
+    mirroredTitle: 'Mirrored mode: the firewall decides about ports that WSL receives',
+    mirroredBody: 'wslpp only forwards TCP mappings that change the number, and the allowlist only applies to those. For other ports, the state only reflects the Hyper-V firewall rules on this PC. It was not tested from another device, and routers and third-party firewalls are not checked.',
     firewallUnread: 'The firewall rules were not read, so it is unclear whether this port is allowed.',
     noRule: 'No rule allows this port, and the firewall blocks inbound connections by default.',
     onlyProfiles: 'Allowed only on these network types: {profiles}.',
@@ -481,7 +543,7 @@ const en: Messages = {
       'firewall-off': 'The Hyper-V firewall is turned off for WSL.',
       'profiles-differ': 'The limits differ between network types.'
     },
-    unusedAllowlist: 'The access limit in the config ({sources}) has no effect in mirrored mode. Use a firewall rule to limit who can connect.',
+    unusedAllowlist: 'The access limit in the config ({sources}) has no effect on a port that WSL receives directly. Use a firewall rule to limit who can connect.',
     rulesTitle: 'Firewall rules added by wslpp',
     checkedAt: 'Checked at {time}',
     recheck: 'Check again',
@@ -492,8 +554,8 @@ const en: Messages = {
     },
     checkManually: 'To see the rules yourself, run this in PowerShell as administrator:',
     programRule: {
-      present: 'Windows Firewall: the rule that lets devices connect to the wslpp program exists. NAT forwarding uses it.',
-      missing: 'Windows Firewall: there is no rule that lets devices connect to this wslpp program, so forwarded ports may be unreachable with NAT. This is normal in the foreground. If wslpp is installed, run uninstall and then install.',
+      present: 'Windows Firewall: the rule that lets devices connect to the wslpp program exists. Ports forwarded by wslpp use it.',
+      missing: 'Windows Firewall: there is no rule that lets devices connect to this wslpp program, so ports forwarded by wslpp may be unreachable. This is normal in the foreground. If wslpp is installed, run uninstall and then install.',
       unknown: 'Windows Firewall: it is unclear whether the rule for the wslpp program exists.'
     },
     rule: 'Rule',
@@ -562,7 +624,7 @@ const en: Messages = {
     udp: 'Forward UDP',
     udpHint: 'Only TCP is forwarded by default.',
     mappings: 'Port mappings',
-    mappingsHint: 'Windows port → WSL port, e.g. Windows 2222 to WSL 22 (SSH). Same-number ports are forwarded automatically.',
+    mappingsHint: 'Windows port → WSL port, e.g. Windows 2222 to WSL 22 (SSH). With NAT, same-number ports are forwarded automatically. In mirrored mode, only TCP mappings that change the number work, and the service sees every client as 127.0.0.1, so limit the sources below. Reserved ports cannot be mapped.',
     windowsPort: 'Windows port',
     wslPort: 'WSL port',
     delete: 'Delete',
@@ -611,7 +673,7 @@ const ja: Messages = {
     unreachable: 'サービスに接続できません',
     configNotApplied: '設定が適用されていません',
     mirroredTitle: 'mirrored ネットワークを検出しました',
-    mirroredBody: 'wslpp は mirrored モードではポートを転送せず、マッピングとアクセス制限（allowlist）は適用されません。各ポートのファイアウォールの状態は「ポート」画面で確認できます。',
+    mirroredBody: 'mirrored モードでは、wslpp は番号を変える TCP マッピングのみを転送し、その他のポートは WSL が直接受信します。各ポートの状態は「ポート」画面で確認できます。',
     requestFailed: 'リクエストに失敗しました ({status})',
     connectFailed: 'サービスに接続できません'
   },
@@ -682,7 +744,7 @@ const ja: Messages = {
     title: '{mode} モードに切り替え',
     stops: '切り替えると WSL が再起動します。すべてのディストリビューションのサービス、ターミナル、コンテナー、エディターのリモート接続が終了し、保存していない作業は失われます。Docker Desktop は手動での再起動が必要な場合があります。',
     impact: {
-      mirrored: 'mirrored モードでは wslpp は転送せず、ポートのマッピングとアクセス制限（allowlist）は適用されません。接続の可否は Hyper-V ファイアウォールが決めます。wslpp で公開していたポートは、通常あらためて許可が必要です。',
+      mirrored: 'mirrored モードでは、wslpp は番号を変える TCP マッピングのみを転送します（アクセス制限は引き続き適用されます）。その他のポートは Hyper-V ファイアウォールが接続の可否を決め、公開していたポートは通常あらためて許可が必要です。',
       nat: 'NAT モードでは、WSL ですべてのアドレスを待ち受けるポートを wslpp が自動的に転送し、LAN に公開します。後から起動したサービスも同様です。predefined のポートだけを公開するには、先に設定で onlyPredefined を有効にしてください。'
     },
     file: 'コマンドは .wslconfig の networkingMode だけを変更し、バックアップを残します。確認の前に、実行中のディストリビューションと影響を受けるポートを表示します。切り替えに失敗した場合は元に戻し、WSL をもう一度再起動します。',
@@ -690,6 +752,36 @@ const ja: Messages = {
     restore: '切り替え後に VPN やネットワークが正常に動作しない場合は、次のコマンドで元に戻せます。',
     noRestart: '--no-restart を付けると .wslconfig だけを変更し、wsl --shutdown は都合のよいときに自分で実行できます。',
     unfinished: 'wslpp によるモードの切り替えが実行中か、途中で中断されました。実行中でない場合は、通常の PowerShell で次のコマンドを実行して元に戻してください。'
+  },
+  mapping: {
+    hint: 'マッピングしたポートは wslpp が転送し、アクセス制限（allowlist）が適用されます。WSL のサービスからは接続元がすべて 127.0.0.1 に見えるため、この PC を信頼するサービス（パスワードなしのデータベースなど）は他のデバイスも信頼します。接続元を制限してください。確認から接続までのごく短い間に Windows プログラムが転送先ポートを使い始めると、そのプログラムに接続される可能性があります。',
+    state: {
+      forwarded: '転送中（マッピング）',
+      partial: '一部のみ転送：開いていないアドレスあり',
+      blocked: '未転送：Windows ポートが使用中、再試行中',
+      'not-listening': '閉鎖中：WSL で待ち受けなし',
+      'loopback-only': '閉鎖中：ループバックのみで待ち受け',
+      'no-ipv4': '閉鎖中：全 IPv4 アドレスで待ち受けていない',
+      conflict: '閉鎖中：Windows プログラムが転送先ポートを使用中',
+      reserved: 'マッピング不可：予約ポート',
+      chained: 'マッピング不可：wslpp 自身に戻る',
+      management: 'マッピング不可：管理用ポート',
+      'ignored-port': 'マッピング不可：ignoredPorts に記載',
+      ignored: '無視（ignore）',
+      off: '閉鎖中：mirrored でのマッピングは無効',
+      udp: '閉鎖中：mirrored では UDP マッピング非対応',
+      'ports-unreadable': '閉鎖中：WSL ポートを読み取れない',
+      'owners-unreadable': '閉鎖中：Windows のポート使用状況を読み取れない'
+    },
+    note: {
+      blocked: '他のプログラムや WSL のサービスが Windows ポートを使用しているか、解放された直後の可能性があります。再試行を続けます。',
+      'loopback-only': 'サービスは 127.0.0.1 のみで待ち受けています。公開範囲を広げないよう転送しません。0.0.0.0 で待ち受けるようにしてください。',
+      'no-ipv4': 'IPv6、単一のアドレス、または単一のインターフェイスのみで待ち受けているか、判別できません。0.0.0.0 で待ち受けるようにしてください。',
+      conflict: '転送すると他のデバイスがこの Windows プログラムに接続するため、停止しています。',
+      reserved: 'Windows はこのポートの通信を WSL に渡しません。マッピングでも回避できません。サービスのポートを変更してください。',
+      chained: '転送先は別のマッピングの Windows ポートでもあります。サービス自体のポートを指定してください。',
+      'ignored-port': '.wslconfig の ignoredPorts に転送先が含まれ、Windows プログラムも使用する可能性があるため、WSL に届く保証がありません。'
+    }
   },
   mirrored: {
     empty: 'WSL で待ち受けているポートはありません。',
@@ -721,8 +813,7 @@ const ja: Messages = {
       unknown: '不明',
       'firewall-blocked': 'ファイアウォールで遮断',
       'firewall-partial': '一部の接続元のみ許可',
-      'firewall-allowed': 'ファイアウォールのルールで許可',
-      'not-listening': 'マッピング済み・WSL で待ち受けなし'
+      'firewall-allowed': 'ファイアウォールのルールで許可'
     },
     reason: {
       reserved: 'このポートへの受信は Windows が予約しており、WSL には渡されません。ファイアウォールのルールを追加しても効果はないため、サービス側で別のポートを使用してください。',
@@ -734,7 +825,9 @@ const ja: Messages = {
       'addresses-unreadable': '待ち受けアドレスが Windows アダプターのものか判断できません。',
       'interface-bound': 'サービスは WSL の 1 つのネットワークインターフェイスに限定されており、他のデバイスから接続できるか判断できません。',
       'limited-address': 'サービスは表示された Windows アダプターのアドレスでのみ待ち受けています。',
-      'ipv6-only': 'サービスは IPv6 接続のみ受け付けます。'
+      'ipv6-only': 'サービスは IPv6 接続のみ受け付けます。',
+      'same-number': 'Windows でも同じ番号のため、マッピングは不要です。接続の可否はファイアウォールが決めます。',
+      'direct-open': 'ファイアウォールは WSL ポート {port} への直接接続も許可しており、ここでのアクセス制限を回避できます。不要な場合は、その WSL ポートの許可を取り消してください。'
     }
   },
   ports: {
@@ -743,7 +836,7 @@ const ja: Messages = {
     editRules: 'ルールを編集',
     protocol: 'プロトコル',
     port: 'ポート',
-    portHint: '他のデバイスが接続するポート番号です。NAT では wslpp が WSL のポートへ転送し、mirrored では WSL が直接受信します。',
+    portHint: '他のデバイスが接続するポート番号です。NAT では wslpp が WSL のポートへ転送します。mirrored では WSL が直接受信し、番号を変えるマッピングのみ wslpp が転送します。',
     handler: '処理',
     handledBy: { wslpp: 'wslpp が転送', wsl: 'WSL が直接受信', none: '—' },
     state: '状態',
@@ -756,8 +849,8 @@ const ja: Messages = {
     setSources: '接続元を設定…',
     allow: '許可…',
     revoke: '許可を取り消す…',
-    mirroredTitle: 'mirrored モード：接続の可否はファイアウォールが決めます',
-    mirroredBody: 'wslpp は転送せず、マッピングとアクセス制限（allowlist）は適用されません。状態はこの PC の Hyper-V ファイアウォールのルールのみから判断したもので、他のデバイスからの接続は試していません。ルーターや他社製ファイアウォールは確認の対象外です。',
+    mirroredTitle: 'mirrored モード：WSL が直接受信するポートはファイアウォールが可否を決めます',
+    mirroredBody: 'wslpp は番号を変える TCP マッピングのみを転送し、アクセス制限（allowlist）はそれらにのみ適用されます。その他のポートの状態は、この PC の Hyper-V ファイアウォールのルールのみから判断したもので、他のデバイスからの接続は試していません。ルーターや他社製ファイアウォールは確認の対象外です。',
     firewallUnread: 'ファイアウォールのルールを読み取れていないため、許可されているか判断できません。',
     noRule: '許可するルールがなく、ファイアウォールは既定で受信接続を遮断します。',
     onlyProfiles: '次の種類のネットワークでのみ許可：{profiles}。',
@@ -775,7 +868,7 @@ const ja: Messages = {
       'firewall-off': 'WSL の Hyper-V ファイアウォールは無効です。',
       'profiles-differ': 'ネットワークの種類によって制限が異なります。'
     },
-    unusedAllowlist: '設定のアクセス制限（{sources}）は mirrored モードでは効果がありません。接続元を制限するには、ファイアウォールのルールを使用してください。',
+    unusedAllowlist: '設定のアクセス制限（{sources}）は、WSL が直接受信するポートには効果がありません。接続元を制限するには、ファイアウォールのルールを使用してください。',
     rulesTitle: 'wslpp が追加したファイアウォールのルール',
     checkedAt: '確認時刻 {time}',
     recheck: '再確認',
@@ -786,8 +879,8 @@ const ja: Messages = {
     },
     checkManually: 'ルールを確認するには、管理者の PowerShell で次のコマンドを実行してください：',
     programRule: {
-      present: 'Windows ファイアウォール：wslpp プログラムへの受信を許可するルールがあります。NAT での転送に使われます。',
-      missing: 'Windows ファイアウォール：この wslpp プログラムへの受信を許可するルールがないため、NAT では転送ポートに他のデバイスから接続できない可能性があります。フォアグラウンド実行では正常です。インストール済みの場合は uninstall の後に install を実行してください。',
+      present: 'Windows ファイアウォール：wslpp プログラムへの受信を許可するルールがあります。wslpp が転送するポートに使われます。',
+      missing: 'Windows ファイアウォール：この wslpp プログラムへの受信を許可するルールがないため、wslpp が転送するポートに他のデバイスから接続できない可能性があります。フォアグラウンド実行では正常です。インストール済みの場合は uninstall の後に install を実行してください。',
       unknown: 'Windows ファイアウォール：wslpp プログラムのルールがあるか確認できません。'
     },
     rule: 'ルール',
@@ -856,7 +949,7 @@ const ja: Messages = {
     udp: 'UDP を転送',
     udpHint: '既定では TCP のみ転送します。',
     mappings: 'ポートマッピング',
-    mappingsHint: 'Windows ポート → WSL ポート。例：Windows 2222 を WSL の 22（SSH）へ。同じ番号のポートは自動で転送されるため入力不要です。',
+    mappingsHint: 'Windows ポート → WSL ポート。例：Windows 2222 を WSL の 22（SSH）へ。NAT では同じ番号のポートは自動で転送されるため入力不要です。mirrored では番号を変える TCP マッピングのみ有効で、サービスからは接続元がすべて 127.0.0.1 に見えるため、下で接続元を制限してください。予約ポートはマッピングできません。',
     windowsPort: 'Windows ポート',
     wslPort: 'WSL ポート',
     delete: '削除',

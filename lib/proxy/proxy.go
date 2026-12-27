@@ -23,11 +23,15 @@ type Proxy struct {
 	MaxConnections int
 	UDPIdleTimeout time.Duration
 	DialTimeout    time.Duration
-	op             sync.Mutex
-	mu             sync.Mutex
-	run            *run
-	policy         []*net.IPNet
-	restricted     bool
+	// Check runs before every connection to the target, which is not made when
+	// it fails. It must be fast.
+	Check      func() error
+	op         sync.Mutex
+	mu         sync.Mutex
+	run        *run
+	policy     []*net.IPNet
+	restricted bool
+	paused     bool
 }
 type run struct {
 	ctx        context.Context
@@ -47,6 +51,8 @@ type run struct {
 	udp        map[string]*session
 	policy     []*net.IPNet
 	restricted bool
+	paused     bool
+	check      func() error
 	wg         sync.WaitGroup
 	bytesIn    atomic.Uint64
 	bytesOut   atomic.Uint64
@@ -128,7 +134,7 @@ func (p *Proxy) StartContext(parent context.Context) error {
 		host = "0.0.0.0"
 	}
 	ctx, cancel := context.WithCancel(parent)
-	r := &run{ctx: ctx, cancel: cancel, target: net.JoinHostPort(p.WslIp, strconv.FormatInt(p.Port, 10)), limit: p.MaxConnections, idle: p.UDPIdleTimeout, timeout: p.DialTimeout, clients: map[*session]struct{}{}, udp: map[string]*session{}, policy: cloneNets(p.policy), restricted: p.restricted}
+	r := &run{ctx: ctx, cancel: cancel, target: net.JoinHostPort(p.WslIp, strconv.FormatInt(p.Port, 10)), limit: p.MaxConnections, idle: p.UDPIdleTimeout, timeout: p.DialTimeout, clients: map[*session]struct{}{}, udp: map[string]*session{}, policy: cloneNets(p.policy), restricted: p.restricted, paused: p.paused, check: p.Check}
 	if r.limit <= 0 {
 		r.limit = 128
 	}
@@ -273,6 +279,25 @@ func (p *Proxy) SetPolicy(nets []*net.IPNet, restricted bool) {
 		}
 	}
 }
+
+// SetPaused turns new clients away and keeps the connections there are.
+func (p *Proxy) SetPaused(paused bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.paused = paused
+	if p.run == nil {
+		return
+	}
+	p.run.mu.Lock()
+	defer p.run.mu.Unlock()
+	p.run.paused = paused
+}
+func (r *run) checkTarget() error {
+	if r.check == nil {
+		return nil
+	}
+	return r.check()
+}
 func (r *run) allowed(peer net.Addr) bool {
 	// An IPv6-only socket never has IPv4 clients. A mapped source there is
 	// forged and must not match IPv4 or loopback rules.
@@ -325,7 +350,7 @@ func (r *run) acceptTCP() {
 			return
 		}
 		r.mu.Lock()
-		if r.closed || !r.allowed(conn.RemoteAddr()) || len(r.clients) >= r.limit {
+		if r.closed || r.paused || !r.allowed(conn.RemoteAddr()) || len(r.clients) >= r.limit {
 			r.dropped.Add(1)
 			r.mu.Unlock()
 			conn.Close()
@@ -341,6 +366,11 @@ func (r *run) acceptTCP() {
 func (r *run) forwardTCP(s *session) {
 	defer r.wg.Done()
 	defer r.remove(s)
+	if err := r.checkTarget(); err != nil {
+		r.dropped.Add(1)
+		r.recordError(err)
+		return
+	}
 	upstream, err := (&net.Dialer{Timeout: r.timeout, KeepAlive: 15 * time.Second}).DialContext(r.ctx, "tcp", r.target)
 	if err != nil {
 		r.recordError(err)

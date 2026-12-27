@@ -31,6 +31,10 @@ type Route struct {
 	Host     string
 	Max      int
 	Idle     time.Duration
+	IP       string
+	// Mirrored routes lead to the loopback address, which Windows programs
+	// share, so the target is checked before every connection.
+	Mirrored bool
 }
 
 func (r Route) ID() string { return r.Protocol + "/" + r.Listen }
@@ -48,8 +52,10 @@ type Status struct {
 	Discovered  []Discovered     `json:"discovered"`
 	Proxies     []ProxyStatus    `json:"proxies"`
 	ConfigError string           `json:"configError,omitempty"`
-	// Mirrored lists the WSL ports in mirrored mode, where nothing is proxied.
+	// Mirrored lists the WSL ports in mirrored mode, and Mappings the port
+	// mappings, the only ports that are proxied there.
 	Mirrored *reachability.Report `json:"mirrored,omitempty"`
+	Mappings []Mapping            `json:"mappings,omitempty"`
 }
 
 // Discovered explains what the planner did with one WSL port, so "why is this
@@ -80,10 +86,15 @@ type Controller struct {
 	managementPort int
 	discovered     []Discovered
 	mirrored       *reachability.Report
+	mappings       []Mapping
+	// IgnoredPorts reads that setting of .wslconfig. It may be nil.
+	IgnoredPorts func() []int64
+	// holders lists the Windows processes that use a port.
+	holders func(protocol string, port int64) ([]uint32, error)
 }
 
 func New(r *registry.Registry, s Scanner, logger *slog.Logger, managementPort int) *Controller {
-	return &Controller{registry: r, scanner: s, logger: logger, resources: map[string]*resource{}, observed: service.Snapshot{State: "unknown", NetworkMode: "unknown"}, managementPort: managementPort}
+	return &Controller{registry: r, scanner: s, logger: logger, resources: map[string]*resource{}, observed: service.Snapshot{State: "unknown", NetworkMode: "unknown"}, managementPort: managementPort, holders: service.Holders}
 }
 func Plan(c config.Config, s service.Snapshot) []Route {
 	out := map[string]Route{}
@@ -103,7 +114,7 @@ func Plan(c config.Config, s service.Snapshot) []Route {
 		return false
 	}
 	route := func(host string, p service.Port, local int64) Route {
-		return Route{Distro: s.Distro, Protocol: p.Type, Listen: net.JoinHostPort(host, strconv.FormatInt(local, 10)), Target: net.JoinHostPort(s.IP, strconv.FormatInt(p.Port, 10)), Host: host, Remote: p.Port, Local: local, Max: c.MaxConnections, Idle: time.Duration(c.UDPIdleSeconds) * time.Second}
+		return Route{Distro: s.Distro, Protocol: p.Type, Listen: net.JoinHostPort(host, strconv.FormatInt(local, 10)), Target: net.JoinHostPort(s.IP, strconv.FormatInt(p.Port, 10)), Host: host, Remote: p.Port, Local: local, IP: s.IP, Max: c.MaxConnections, Idle: time.Duration(c.UDPIdleSeconds) * time.Second}
 	}
 	// Explicit mappings take precedence over auto-discovered same-number ports.
 	for _, p := range s.Ports {
@@ -222,15 +233,6 @@ func Explain(c config.Config, s service.Snapshot) []Discovered {
 	})
 	return out
 }
-func mappedPorts(c config.Config) []reachability.Mapped {
-	var out []reachability.Mapped
-	for protocol, mappings := range map[string][]config.PortProxy{"tcp": c.Predefined.Tcp, "udp": c.Predefined.Udp} {
-		for _, m := range mappings {
-			out = append(out, reachability.Mapped{Protocol: protocol, Port: m.Remote})
-		}
-	}
-	return out
-}
 func (c *Controller) Run(ctx context.Context) {
 	defer c.Stop()
 	// Each scan spawns wsl.exe three times; config edits wake the loop early.
@@ -253,12 +255,17 @@ func (c *Controller) Run(ctx context.Context) {
 	}
 }
 func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr error, now time.Time) {
+	mirrored := s.State == "running" && s.NetworkMode == "mirrored"
+	var ignoredPorts []int64
+	if scanErr == nil && mirrored && c.IgnoredPorts != nil {
+		ignoredPorts = c.IgnoredPorts()
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	doc, ready, problem := c.registry.Snapshot()
 	c.problem = problem
 	c.discovered = nil
-	c.mirrored = nil
+	c.mirrored, c.mappings = nil, nil
 	if scanErr != nil {
 		if c.observed.Error != scanErr.Error() {
 			c.logger.Warn("WSL discovery failed", "error", scanErr)
@@ -272,6 +279,11 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 			c.stopLocked()
 			return
 		}
+		if c.last.NetworkMode == "mirrored" {
+			// Whether the targets still belong to WSL is not known.
+			c.pauseLocked()
+			return
+		}
 		s = c.last
 	} else {
 		c.observed = s
@@ -280,19 +292,27 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 		c.lastOK = now
 	}
 	// Only from a fresh scan: a failed one says nothing about the ports.
-	if scanErr == nil && s.State == "running" && s.NetworkMode == "mirrored" {
-		report := reachability.Check(s, mappedPorts(doc.Config))
+	if scanErr == nil && mirrored {
+		report := reachability.Check(s)
 		c.mirrored = &report
 	}
 	if ready && s.State == "running" && s.NetworkMode == "nat" {
 		c.discovered = Explain(doc.Config, s)
 	}
-	if !ready || s.State != "running" || s.NetworkMode != "nat" || net.ParseIP(s.IP) == nil {
+	nat := s.State == "running" && s.NetworkMode == "nat" && net.ParseIP(s.IP) != nil
+	if !ready || !nat && !mirrored {
 		c.stopLocked()
 		return
 	}
+	var routes []Route
+	if nat {
+		routes = Plan(doc.Config, s)
+	}
+	if mirrored {
+		routes, c.mappings = planMirrored(doc.Config, s, ignoredPorts, c.managementPort, ownerChoice)
+	}
 	wanted := map[string]Route{}
-	for _, r := range Plan(doc.Config, s) {
+	for _, r := range routes {
 		wanted[r.ID()] = r
 	}
 	for id, entry := range c.resources {
@@ -317,6 +337,7 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 		nets, restricted := rules[route.Local]
 		if entry.proxy != nil {
 			entry.proxy.SetPolicy(nets, restricted)
+			entry.proxy.SetPaused(false)
 			if entry.proxy.Running() {
 				continue
 			}
@@ -330,7 +351,10 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 			entry.err = "port reserved for the management API"
 			continue
 		}
-		p := &proxy.Proxy{Type: route.Protocol, Port: route.Remote, ProxyPort: route.Local, WslIp: s.IP, ListenHost: route.Host, MaxConnections: route.Max, UDPIdleTimeout: route.Idle}
+		p := &proxy.Proxy{Type: route.Protocol, Port: route.Remote, ProxyPort: route.Local, WslIp: route.IP, ListenHost: route.Host, MaxConnections: route.Max, UDPIdleTimeout: route.Idle}
+		if route.Mirrored {
+			p.Check = c.targetCheck(route.Protocol, route.Remote)
+		}
 		p.SetPolicy(nets, restricted)
 		if err := p.StartContext(ctx); err != nil {
 			// Retries repeat for as long as IPv6 is missing; log each cause once.
@@ -367,7 +391,7 @@ func (c *Controller) Stop() { c.mu.Lock(); defer c.mu.Unlock(); c.stopLocked() }
 func (c *Controller) Status() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := Status{WSL: c.observed, Discovered: append([]Discovered{}, c.discovered...), Proxies: make([]ProxyStatus, 0, len(c.resources)), ConfigError: c.problem, Mirrored: c.mirrored}
+	out := Status{WSL: c.observed, Discovered: append([]Discovered{}, c.discovered...), Proxies: make([]ProxyStatus, 0, len(c.resources)), ConfigError: c.problem, Mirrored: c.mirrored, Mappings: slices.Clone(c.mappings)}
 	for id, entry := range c.resources {
 		state := "blocked"
 		stats := proxy.Stats{Error: entry.err}
@@ -396,21 +420,29 @@ func (c *Controller) Status() Status {
 		}
 		target[p.Protocol+"/"+port] = true
 	}
-	for i, d := range out.Discovered {
-		if d.Decision != "forwarded" {
-			continue
+	bound := func(protocol, decision string, locals ...int64) string {
+		if decision != "forwarded" {
+			return decision
 		}
-		bound, partial := false, false
-		for _, local := range d.Local {
-			key := d.Protocol + "/" + strconv.FormatInt(local, 10)
-			bound = bound || active[key]
+		open, partial := false, false
+		for _, local := range locals {
+			key := protocol + "/" + strconv.FormatInt(local, 10)
+			open = open || active[key]
 			partial = partial || active[key] && inactive[key]
 		}
-		if !bound {
-			out.Discovered[i].Decision = "blocked"
-		} else if partial {
-			out.Discovered[i].Decision = "partial"
+		if !open {
+			return "blocked"
 		}
+		if partial {
+			return "partial"
+		}
+		return decision
+	}
+	for i, d := range out.Discovered {
+		out.Discovered[i].Decision = bound(d.Protocol, d.Decision, d.Local...)
+	}
+	for i, m := range out.Mappings {
+		out.Mappings[i].State = bound(m.Protocol, m.State, m.Port)
 	}
 	return out
 }

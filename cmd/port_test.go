@@ -306,3 +306,59 @@ func TestRevokeWithBuiltinRules(t *testing.T) {
 		t.Errorf("revoke again: %v\n%s", err, out)
 	}
 }
+
+func TestPortMappingInMirroredMode(t *testing.T) {
+	direct := func(port int64) ports.Port {
+		return ports.Port{Protocol: "tcp", Port: port, WSLPort: port, Handler: "wsl", State: "firewall-blocked", Access: "none"}
+	}
+	mapped := func(state, handler string) ports.Port {
+		return ports.Port{Protocol: "tcp", Port: 666, WSLPort: 22, Mapped: true, Handler: handler, State: state}
+	}
+	const cfg = `{"predefined":{"tcp":["666:22"]}}`
+	allow := []string{"allow", "666", "--protocol", "tcp", "--from", "10.0.0.5", "--yes"}
+	revoke := []string{"revoke", "666", "--protocol", "tcp", "--yes"}
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		ports    []ports.Port
+		saved    string // part of the saved config, empty when nothing is saved
+		elevated bool
+		output   string
+		fails    string
+	}{
+		{"allow", allow, []ports.Port{mapped("forwarded", "wslpp"), direct(22)}, `"666":["10.0.0.5/32"]`, false, "wslpp forwards TCP 666 to WSL port 22.", ""},
+		{"revoke", revoke, []ports.Port{mapped("forwarded", "wslpp")}, `"666":[]`, false, "only this PC", ""},
+		{"nothing listens", allow, []ports.Port{mapped("not-listening", "")}, `"666":["10.0.0.5/32"]`, false, "opens as soon as something does", ""},
+		{"reserved", allow, []ports.Port{mapped("reserved", "")}, "", false, "", "not even through a mapping"},
+		{"chained", allow, []ports.Port{mapped("chained", "")}, "", false, "", "connect to itself"},
+		{"the WSL port itself", []string{"allow", "22", "--protocol", "tcp", "--from", "10.0.0.5", "--yes"}, []ports.Port{mapped("forwarded", "wslpp"), direct(22)}, "", true, "", ""},
+		{"a WSL service has the number", allow, []ports.Port{mapped("blocked", ""), direct(666)}, "", true, "", ""},
+	} {
+		f := &fakePC{report: ports.Report{Mode: ports.Mirrored, Ports: tc.ports}, config: cfg}
+		out, err := f.run(t, "", tc.args...)
+		if (err == nil) != (tc.fails == "") || err != nil && !strings.Contains(err.Error(), tc.fails) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if (len(f.saved) == 1) != (tc.saved != "") || tc.saved != "" && !strings.Contains(f.saved[0], tc.saved) || (f.elevated != nil) != tc.elevated || !strings.Contains(out, tc.output) {
+			t.Errorf("%s: saved %q, elevated %q\n%s", tc.name, f.saved, f.elevated, out)
+		}
+	}
+	// A rule from before the mapping existed goes too.
+	f := &fakePC{report: ports.Report{Mode: ports.Mirrored, Ports: []ports.Port{mapped("forwarded", "wslpp")}, Rules: []ports.Rule{{Protocol: "tcp", Port: 666}}}, config: cfg}
+	if _, err := f.run(t, "", revoke...); err != nil || len(f.saved) != 1 || !slices.Contains(f.elevated, "revoke") {
+		t.Errorf("%v %q %q", err, f.saved, f.elevated)
+	}
+	for state := range mappingRefusals {
+		if mapped(state, "").Changeable() {
+			t.Errorf("%s is refused and changeable", state)
+		}
+	}
+}
+
+func TestMappingFooter(t *testing.T) {
+	out := &bytes.Buffer{}
+	report := ports.Report{Mode: ports.Mirrored, Ports: []ports.Port{{Protocol: "tcp", Port: 666, WSLPort: 22, Mapped: true, Handler: "wslpp", State: "forwarded", Access: "limited", Sources: []string{"10.0.0.5"}, Reasons: []string{"direct-open"}}}}
+	if err := printPorts(out, report); err != nil || !strings.Contains(out.String(), "as 127.0.0.1") || !strings.Contains(out.String(), "WARNING: the allowlist of TCP 666 can be bypassed") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}

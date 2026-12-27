@@ -264,3 +264,47 @@ func TestPrivateSubnet(t *testing.T) {
 		}
 	}
 }
+
+func TestMappingsInMirroredMode(t *testing.T) {
+	c := parse(t, `{"allowlist":{"tcp":{"666":["10.0.0.5"],"667":[],"8080":["10.0.0.6"]}}}`)
+	status := mirrored(wslPort(22, "firewall-not-checked"), wslPort(80, "firewall-not-checked"), wslPort(8080, "firewall-not-checked"))
+	m := func(port, wsl int64, state string) controller.Mapping {
+		return controller.Mapping{Protocol: "tcp", Port: port, WSLPort: wsl, State: state, Owners: []reachability.Owner{}}
+	}
+	status.Mappings = []controller.Mapping{m(80, 80, "same-number"), m(666, 22, "forwarded"), m(667, 22, "partial"), m(668, 22, "forwarded"), m(669, 23, "not-listening"), m(670, 5004, "reserved"), m(8080, 22, "blocked")}
+	report := Build(status, c, view(rule("wslpp-tcp-22", "22", "192.168.1.0/24"), rule("wslpp-tcp-666", "666", "Any")), "", "192.168.1.0/24")
+	got := []string{}
+	for _, p := range report.Ports {
+		got = append(got, strings.Join([]string{p.label(), p.Handler, p.State, p.Access, strings.Join(p.Sources, ","), strings.Join(p.Reasons, ",")}, "|"))
+		if p.Mapped && (p.Firewall != nil || p.Commands.PowerShell != "") {
+			t.Errorf("firewall commands for a mapping: %+v", p)
+		}
+		if p.Changeable() != (p.Commands.Allow != "" && p.Mapped) {
+			t.Errorf("%s: %+v", p.label(), p.Commands)
+		}
+	}
+	want := []string{
+		"TCP 22|wsl|firewall-partial|limited|192.168.1.0/24|",
+		"TCP 80|wsl|firewall-blocked|none||same-number",
+		"TCP 666 (WSL port 22)|wslpp|forwarded|limited|10.0.0.5|direct-open",
+		"TCP 667 (WSL port 22)|wslpp|partial|local||direct-open",
+		"TCP 668 (WSL port 22)|wslpp|forwarded|everyone||",
+		"TCP 669 (WSL port 23)||not-listening|none||",
+		"TCP 670 (WSL port 5004)||reserved|none||",
+		"TCP 8080|wsl|firewall-blocked|none||",
+		"TCP 8080 (WSL port 22)||blocked|none||",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%s", strings.Join(got, "\n"))
+	}
+	for _, p := range report.Ports {
+		if p.UnusedAllowlist != nil {
+			t.Errorf("%s: the allowlist belongs to the mapping", p.label())
+		}
+	}
+	for _, r := range report.Rules {
+		if r.Listening != (r.Port == 22) {
+			t.Errorf("%+v", r)
+		}
+	}
+}

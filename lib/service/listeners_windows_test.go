@@ -30,5 +30,8 @@ func TestReadHostFindsOwnListeners(t *testing.T) {
 		}) {
 			t.Errorf("%s %s not found", protocol, want)
 		}
+		if pids, err := Holders(protocol, int64(want.Port())); err != nil || !slices.Contains(pids, uint32(os.Getpid())) {
+			t.Errorf("%s %s held by %v (%v)", protocol, want, pids, err)
+		}
 	}
 }

@@ -51,8 +51,17 @@ func (p Port) who() string {
 	return "every device"
 }
 
+// refusals explain the mappings that end in mirrored mode.
+var refusals = map[string]string{
+	"udp":        "wslpp does not map UDP ports in mirrored mode",
+	"reserved":   "Windows keeps this WSL port for itself in mirrored mode; let the service use another one",
+	"chained":    "the WSL port is also the Windows port of another mapping",
+	"management": "wslpp uses this port itself",
+	"off":        "port mappings are off in mirrored mode",
+}
+
 func toMirrored(in SwitchInput) []string {
-	out := []string{"", "In mirrored mode, wslpp forwards nothing. The port mappings and the allowlist in its config have no effect, and the Hyper-V firewall decides who can connect."}
+	out := []string{"", "In mirrored mode, wslpp forwards only TCP port mappings to a different number, such as 666:22, and the allowlist applies to those. For every other port, the Hyper-V firewall decides who can connect."}
 	if in.Config == nil {
 		return append(out, "The wslpp config could not be read, so the ports this affects cannot be listed.")
 	}
@@ -63,14 +72,26 @@ func toMirrored(in SwitchInput) []string {
 	if len(ports) == 0 {
 		return append(out, "wslpp forwards no port at the moment.")
 	}
-	out = append(out, "No longer forwarded:")
+	var kept, ended []string
 	for _, p := range ports {
-		note := ""
-		if p.WSLPort != p.Port {
-			note = "; in mirrored mode a port keeps its WSL number"
+		reason := controller.RefusedInMirrored(*in.Config, p.Protocol, config.PortProxy{Local: p.Port, Remote: p.WSLPort})
+		if reason == "" {
+			kept = append(kept, indent+p.label()+", open to "+p.who())
+			continue
 		}
-		out = append(out, indent+p.label()+", open to "+p.who()+" now"+note)
+		out := indent + p.label() + ", open to " + p.who() + " now"
+		if note := refusals[reason]; note != "" {
+			out += "; " + note
+		}
+		ended = append(ended, out)
 	}
+	if len(kept) > 0 {
+		out = append(append(out, "Still forwarded by a port mapping, if WSL listens on all IPv4 addresses there:"), kept...)
+	}
+	if len(ended) == 0 {
+		return out
+	}
+	out = append(append(out, "No longer forwarded:"), ended...)
 	return append(out, "To let other devices use a port afterwards, run: wslpp port allow <port> --protocol tcp --from <IP-or-subnet>")
 }
 
@@ -105,12 +126,13 @@ func (in SwitchInput) now(p Port) string {
 	if in.Current == nil || in.Current.Mode != Mirrored {
 		return ""
 	}
-	i := slices.IndexFunc(in.Current.Ports, func(c Port) bool { return c.Protocol == p.Protocol && c.WSLPort == p.WSLPort })
+	i := slices.IndexFunc(in.Current.Ports, func(c Port) bool { return c.Protocol == p.Protocol && c.Port == p.Port })
 	if i < 0 {
 		return ""
 	}
 	return map[string]string{
 		"none":     " - NEW: no device can connect now",
+		"local":    " - NEW: only this PC can connect now",
 		"limited":  " - now only " + strings.Join(in.Current.Ports[i].Sources, ", "),
 		"unknown":  " - who can connect now is not known",
 		"everyone": " - open now too",

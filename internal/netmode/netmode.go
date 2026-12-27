@@ -61,6 +61,8 @@ type Configured struct {
 	ModifiedAt *time.Time `json:"modifiedAt,omitempty"`
 	Issues     []Issue    `json:"issues"`
 	Error      string     `json:"error,omitempty"`
+	// IgnoredPorts are the ports WSL and Windows may both use.
+	IgnoredPorts []int64 `json:"ignoredPorts,omitempty"`
 	// SwitchUnfinished means wslpp network set was interrupted, or is running.
 	SwitchUnfinished bool `json:"switchUnfinished,omitempty"`
 	// changedByUs means that wslpp made the last change to the file.
@@ -179,6 +181,9 @@ func (c *Checker) configured() Configured {
 	}
 }
 
+// IgnoredPorts reads the setting of that name, nil when it cannot be read.
+func (c *Checker) IgnoredPorts() []int64 { return c.configured().IgnoredPorts }
+
 func unreadable(path string, err error) Configured {
 	return Configured{State: "unreadable", Path: path, Issues: []Issue{}, Error: err.Error()}
 }
@@ -217,6 +222,7 @@ func (c *Checker) readFile() Configured {
 		return unreadable(path, err)
 	}
 	out := interpret(entries)
+	out.IgnoredPorts, _ = wslconfig.IgnoredPorts(data) // the text was decoded above
 	out.Path = path
 	modified := info.ModTime()
 	out.ModifiedAt = &modified
