@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue'
-import { NAlert, NButton, NCard, NConfigProvider, NSelect, NSpin, NTag, NTooltip } from 'naive-ui'
+import { NAlert, NButton, NCard, NConfigProvider, NSelect, NSpin, NTag } from 'naive-ui'
 import ConfigEditor from './ConfigEditor.vue'
-import MirroredPorts from './MirroredPorts.vue'
 import NetworkCard from './NetworkCard.vue'
+import PortsPage from './PortsPage.vue'
 import { naiveLocales, useI18n, type LocaleSetting } from './i18n'
 import { useService } from './store'
 
@@ -20,29 +20,10 @@ const localeOptions = computed(() => [
 ])
 watchEffect(() => { document.documentElement.lang = locale.value })
 const editorError = ref('')
-const selected = ref('')
 const rows = computed(() => service.status?.proxies || [])
-const emptyPortsMessage = computed(() => {
-  if (service.error) return t('ports.emptyOffline')
-  const mode = service.status?.wsl.networkMode
-  if (mode && mode !== 'nat' && mode !== 'unknown') return t('ports.emptyMode', { mode })
-  return t('ports.emptyNone')
-})
 // One Windows port has a row per listen address; count it once.
 const countPorts = (state: string) => new Set(rows.value.filter((row) => row.state === state).map((row) => `${row.protocol}/${row.listen.split(':').pop()}`)).size
 const label = (state: string) => t(`state.${state}`)
-const decisionTypes: Record<string, 'success' | 'default' | 'warning'> = {
-  forwarded: 'success', partial: 'warning', blocked: 'warning', ignored: 'default', 'udp-disabled': 'default', 'not-predefined': 'default', conflict: 'warning', 'not-listening': 'warning'
-}
-const discovered = computed(() => service.status?.discovered || [])
-const emptyDiscoveredMessage = computed(() => {
-  const wsl = service.status?.wsl
-  if (!wsl || service.error) return t('overview.emptyOffline')
-  if (wsl.error) return t('overview.emptyError')
-  if (wsl.state !== 'running') return t('overview.emptyStopped')
-  if (wsl.networkMode !== 'nat') return t('overview.emptyMode', { mode: wsl.networkMode })
-  return t('overview.emptyNone')
-})
 const now = ref(Date.now())
 const lastScan = computed(() => {
   const at = service.status?.wsl.lastScan
@@ -58,14 +39,17 @@ const scanState = computed<'running' | 'error' | 'stopped'>(() => {
 let timer: ReturnType<typeof setInterval>
 let clock: ReturnType<typeof setInterval>
 
-// The network check may take seconds; it must not hold up the status poll.
+// The network and firewall checks may take seconds; they must not hold up
+// the status poll.
 function refresh() {
   if (tab.value === 'overview') void service.loadNetwork()
+  if (tab.value === 'ports') void service.loadPorts()
   return service.refresh()
 }
 async function selectTab(id: string) {
   tab.value = id
   if (id === 'overview') void service.loadNetwork()
+  if (id === 'ports') void service.loadPorts()
   if (id === 'logs') {
     try { await service.loadLogs(); editorError.value = '' } catch (err) { editorError.value = String(err) }
   }
@@ -95,7 +79,7 @@ onUnmounted(() => { clearInterval(timer); clearInterval(clock) })
         <NAlert v-if="service.error" type="warning" class="alert" :title="t('app.unreachable')">{{ service.error }}</NAlert>
         <NAlert v-if="scanState === 'error'" type="error" class="alert" :title="t('app.scanError')">{{ service.status?.wsl.error }}</NAlert>
         <NAlert v-if="service.status?.configError" type="error" class="alert" :title="t('app.configNotApplied')">{{ service.status.configError }}</NAlert>
-        <NAlert v-if="service.status?.wsl.networkMode === 'mirrored'" type="info" class="alert" :title="t('app.mirroredTitle')">{{ t('app.mirroredBody') }}</NAlert>
+        <NAlert v-if="tab !== 'ports' && service.status?.wsl.networkMode === 'mirrored'" type="info" class="alert" :title="t('app.mirroredTitle')">{{ t('app.mirroredBody') }}</NAlert>
         <section v-if="tab === 'overview'">
           <div class="page-title"><div><h1>{{ t('overview.title') }}</h1><p>{{ t('overview.description') }}</p></div><span class="muted">{{ service.status?.version || '—' }}</span></div>
           <div class="summary">
@@ -103,23 +87,10 @@ onUnmounted(() => { clearInterval(timer); clearInterval(clock) })
             <NCard :title="t('overview.network')"><strong class="value">{{ service.status?.wsl.networkMode || '—' }}</strong><p>{{ service.status?.wsl.ip || t('overview.noTarget') }}</p></NCard>
             <NCard :title="t('overview.listening')"><strong class="value">{{ countPorts('active') }}</strong><p>{{ t('overview.blockedCount', { n: countPorts('blocked') }) }}</p></NCard>
           </div>
-          <NetworkCard class="network-card" />
-          <MirroredPorts v-if="service.status?.wsl.networkMode === 'mirrored'" />
-          <NCard v-else>
-            <template #header>{{ t('overview.discovered') }} <NTooltip><template #trigger><span class="hint">?</span></template>{{ t('overview.discoveredHint') }}</NTooltip></template>
-            <div class="table-wrap"><table><thead><tr><th>{{ t('overview.protocol') }}</th><th>{{ t('overview.wslPort') }}</th><th>{{ t('overview.decision') }}</th><th>{{ t('overview.windowsPort') }}</th></tr></thead><tbody>
-              <tr v-for="item in discovered" :key="item.protocol + item.port + item.decision + (item.local || []).join()"><td>{{ item.protocol.toUpperCase() }}</td><td>{{ item.port }}</td><td><NTag :type="decisionTypes[item.decision] || 'default'" size="small" :bordered="false">{{ t(`decision.${item.decision}`) }}</NTag></td><td>{{ item.local?.join(', ') || '—' }}</td></tr>
-              <tr v-if="!discovered.length"><td colspan="4" class="empty">{{ emptyDiscoveredMessage }}</td></tr>
-            </tbody></table></div>
-          </NCard>
+          <NetworkCard />
         </section>
         <section v-else-if="tab === 'ports'">
-          <div class="page-title"><div><h1>{{ t('ports.title') }}</h1><p>{{ t('ports.description') }}</p></div><NButton @click="selectTab('config')">{{ t('ports.editRules') }}</NButton></div>
-          <div class="table-wrap"><table><thead><tr><th>{{ t('ports.protocol') }}</th><th>Windows</th><th>{{ t('ports.target') }}</th><th>{{ t('ports.state') }}</th><th>{{ t('ports.sessions') }}</th></tr></thead><tbody>
-            <tr v-for="row in rows" :key="row.id" :class="{ selected: selected === row.id }"><td>{{ row.protocol.toUpperCase() }}</td><td><button class="row-select" @click="selected = selected === row.id ? '' : row.id">{{ row.listen }}</button></td><td>{{ row.target }}</td><td><NTag :type="row.state === 'active' ? 'success' : 'warning'" size="small" :bordered="false">{{ label(row.state) }}</NTag><div v-if="row.error && row.state === 'blocked'" class="error reason">{{ row.error }}</div></td><td>{{ row.activeConnections }}</td></tr>
-            <tr v-if="!rows.length"><td colspan="5" class="empty">{{ emptyPortsMessage }}</td></tr>
-          </tbody></table></div>
-          <NCard v-for="row in rows.filter(row => row.id === selected)" :key="row.id" :title="t('ports.details')" class="details"><p>{{ row.listen }} → {{ row.target }}</p><p>{{ t('ports.traffic', { in: row.bytesIn, out: row.bytesOut, dropped: row.dropped }) }}</p><p v-if="row.error" class="error">{{ row.error }}</p></NCard>
+          <PortsPage @rules="selectTab('config')" />
         </section>
         <section v-else-if="tab === 'logs'">
           <div class="page-title"><div><h1>{{ t('logs.title') }}</h1><p>{{ t('logs.description') }}</p></div><NButton @click="selectTab('logs')">{{ t('logs.refresh') }}</NButton></div>

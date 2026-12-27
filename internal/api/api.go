@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/controller"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/hvfirewall"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/logbuffer"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/netmode"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/ports"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/registry"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/service"
 )
@@ -31,6 +33,22 @@ type Options struct {
 	Distros func(context.Context) ([]service.Distro, error)
 	// Network checks the network mode; it must not start WSL.
 	Network func(service.Snapshot) netmode.Report
+	// Firewall reads the firewall, or returns the last result. It gets no way
+	// to change anything: this API has no login, so any local program could use
+	// it. Rules are only written by wslpp port, after a UAC prompt.
+	Firewall func(ctx context.Context, refresh bool) hvfirewall.View
+	Program  string
+}
+
+// ports combines the last scan with the firewall.
+func (o Options) ports(ctx context.Context, refresh bool) ports.Report {
+	view := hvfirewall.View{State: "unsupported"}
+	if o.Firewall != nil {
+		view = o.Firewall(ctx, refresh)
+	}
+	// Taken after the read, which may take seconds.
+	doc, _, _ := o.Registry.Snapshot()
+	return ports.Build(o.Controller.Status(), doc.Config, view, o.Program, ports.CurrentSubnet())
 }
 
 func reply(w http.ResponseWriter, status int, body any) {
@@ -136,6 +154,9 @@ func New(o Options) http.Handler {
 			return
 		}
 		reply(w, 200, o.Network(o.Controller.Status().WSL))
+	})
+	mux.HandleFunc("GET /api/ports", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, o.ports(r.Context(), r.URL.Query().Get("refresh") == "1"))
 	})
 	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, o.Logs.Entries()) })
 	mux.Handle("/", o.Web)

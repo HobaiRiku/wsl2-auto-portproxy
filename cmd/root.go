@@ -21,8 +21,11 @@ import (
 	"time"
 
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/app"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/controller"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/hvfirewall"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/netmode"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/paths"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/ports"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/reachability"
 	buildinfo "github.com/HobaiRiku/wsl2-auto-portproxy/internal/version"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/windowsservice"
@@ -170,9 +173,9 @@ func Execute(version string) error {
 		} else if listErr != nil {
 			state.Error = listErr.Error()
 		}
-		ports := make([]string, 0, len(state.Ports))
+		listening := make([]string, 0, len(state.Ports))
 		for _, p := range state.Ports {
-			ports = append(ports, fmt.Sprintf("%s/%d", p.Type, p.Port))
+			listening = append(listening, fmt.Sprintf("%s/%d", p.Type, p.Port))
 		}
 		network := new(netmode.Checker).Check(state)
 		ipv6 := "available"
@@ -180,21 +183,16 @@ func Execute(version string) error {
 			ipv6 = "unavailable: " + err.Error()
 		}
 		var mirrored *reachability.Report
+		var access *ports.Report
 		if state.State == "running" && state.NetworkMode == "mirrored" {
 			report := reachability.Check(state, nil)
 			mirrored = &report
+			readCtx, cancelRead := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancelRead()
+			policy, readErr := hvfirewall.Manager{}.Read(readCtx)
+			access = portAccess(state, mirrored, policy, readErr)
 		}
-		body, err := json.Marshal(struct {
-			Account  string               `json:"account"`
-			SID      string               `json:"sid"`
-			Distros  []service.Distro     `json:"distros"`
-			WSL      service.Snapshot     `json:"wsl"`
-			Ports    []string             `json:"ports"`
-			IPv6     string               `json:"windowsIPv6"`
-			Network  netmode.Report       `json:"network"`
-			Notes    []string             `json:"networkNotes"`
-			Mirrored *reachability.Report `json:"mirrored,omitempty"`
-		}{current.Username, current.Uid, distros, state, ports, ipv6, network, network.Notes(), mirrored})
+		body, err := json.Marshal(doctorReport{current.Username, current.Uid, distros, state, listening, ipv6, network, network.Notes(), mirrored, access})
 		if err != nil {
 			return err
 		}
@@ -219,6 +217,7 @@ func Execute(version string) error {
 	networkStatus.Flags().StringVar(&networkDistro, "distro", "", "WSL distribution to check (default: the WSL default distribution)")
 	networkCmd.AddCommand(networkStatus)
 	root.AddCommand(networkCmd)
+	root.AddCommand(o.portCommand())
 	var account, ownerSID, importConfig string
 	var asService bool
 	install := &cobra.Command{Use: "install", Short: "Run wslpp in the background from boot as the WSL owner account", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
@@ -388,6 +387,28 @@ func (c *client) request(method, path string, body, out any) error {
 	}
 	return json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(out)
 }
+
+// doctorReport is what wslpp doctor prints.
+type doctorReport struct {
+	Account  string               `json:"account"`
+	SID      string               `json:"sid"`
+	Distros  []service.Distro     `json:"distros"`
+	WSL      service.Snapshot     `json:"wsl"`
+	Ports    []string             `json:"ports"`
+	IPv6     string               `json:"windowsIPv6"`
+	Network  netmode.Report       `json:"network"`
+	Notes    []string             `json:"networkNotes"`
+	Mirrored *reachability.Report `json:"mirrored,omitempty"`
+	Access   *ports.Report        `json:"portAccess,omitempty"`
+}
+
+// portAccess judges the ports without the config, which doctor does not read.
+func portAccess(state service.Snapshot, mirrored *reachability.Report, policy hvfirewall.Policy, readErr error) *ports.Report {
+	firewall := hvfirewall.NewView(policy, readErr, time.Now())
+	list := ports.Build(controller.Status{WSL: state, Mirrored: mirrored}, config.Config{}, firewall, "", "")
+	return &list
+}
+
 func printJSON(out io.Writer, data json.RawMessage) error {
 	var formatted bytes.Buffer
 	if err := json.Indent(&formatted, data, "", "  "); err != nil {

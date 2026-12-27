@@ -17,6 +17,7 @@ import (
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/api"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/atomicfile"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/controller"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/hvfirewall"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/logbuffer"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/netmode"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/paths"
@@ -90,7 +91,8 @@ func Run(ctx context.Context, o Options) error {
 	go func() { defer close(done); c.Run(runtimeCtx) }()
 	defer func() { cancel(); <-done }()
 	started := time.Now()
-	router := api.New(api.Options{Registry: r, Controller: c, Logs: buffer, Version: o.Version, Started: started, Port: port, DevUI: o.DevUI, Web: web.Handler(), Distros: distros, Network: new(netmode.Checker).Check})
+	program, _ := os.Executable()
+	router := api.New(api.Options{Registry: r, Controller: c, Logs: buffer, Version: o.Version, Started: started, Port: port, DevUI: o.DevUI, Web: web.Handler(), Distros: distros, Network: new(netmode.Checker).Check, Firewall: new(hvfirewall.Reader).View, Program: program})
 	server := &http.Server{Handler: router, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
 	if err := atomicfile.Write(filepath.Join(home, "endpoint"), []byte("http://"+o.Listen), 0600); err != nil {
 		return err

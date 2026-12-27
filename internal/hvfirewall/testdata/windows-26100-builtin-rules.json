@@ -1,0 +1,27 @@
+{
+  "settings": [
+    {"name": "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "enabled": "True", "inbound": "Block"}
+  ],
+  "profiles": [
+    {"name": "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "profile": "Public", "enabled": "True", "inbound": "Block", "localRules": "True"},
+    {"name": "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "profile": "Private", "enabled": "True", "inbound": "Block", "localRules": "True"},
+    {"name": "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "profile": "Domain", "enabled": "True", "inbound": "Block", "localRules": "True"}
+  ],
+  "rules": [
+    {"name": "MPSSVC_CONSTRAINED_INTERFACE_RULE_INBOUND_ALLOW", "display": "MPSSVC Constrained Interface Allow Rule", "direction": "Inbound", "action": "Allow", "enabled": "True", "creator": "Any", "protocol": "Any", "profiles": "Any", "priority": "1", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["LocalSubnet", "127.0.0.0-127.255.255.255", "::1"]},
+    {"name": "MPSSVC_CONSTRAINED_INTERFACE_RULE_INBOUND_BLOCK", "display": "MPSSVC Constrained Interface Block Rule", "direction": "Inbound", "action": "Block", "enabled": "True", "creator": "Any", "protocol": "Any", "profiles": "Any", "priority": "2", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["Any"]},
+    {"name": "MPSSVC_CONSTRAINED_INTERFACE_RULE_OUTBOUND_ALLOW", "display": "MPSSVC Constrained Interface Allow Rule", "direction": "Outbound", "action": "Allow", "enabled": "True", "creator": "Any", "protocol": "Any", "profiles": "Any", "priority": "1", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["LocalSubnet", "127.0.0.0-127.255.255.255", "::1"]},
+    {"name": "MPSSVC_CONSTRAINED_INTERFACE_RULE_OUTBOUND_BLOCK", "display": "MPSSVC Constrained Interface Block Rule", "direction": "Outbound", "action": "Block", "enabled": "True", "creator": "Any", "protocol": "Any", "profiles": "Any", "priority": "2", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["Any"]},
+    {"name": "MPSSVC_DEFAULT_RULE_INBOUND_DOMAIN_{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "display": "MPSSVC Default Rule", "direction": "Inbound", "action": "Block", "enabled": "True", "creator": "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "protocol": "Any", "profiles": "Domain", "priority": "65335", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["Any"]},
+    {"name": "MPSSVC_DEFAULT_RULE_INBOUND_PRIVATE_{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "display": "MPSSVC Default Rule", "direction": "Inbound", "action": "Block", "enabled": "True", "creator": "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "protocol": "Any", "profiles": "Private", "priority": "65335", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["Any"]},
+    {"name": "MPSSVC_DEFAULT_RULE_INBOUND_PUBLIC_{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "display": "MPSSVC Default Rule", "direction": "Inbound", "action": "Block", "enabled": "True", "creator": "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "protocol": "Any", "profiles": "Public", "priority": "65335", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["Any"]},
+    {"name": "MPSSVC_DEFAULT_RULE_OUTBOUND_DOMAIN_{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "display": "MPSSVC Default Rule", "direction": "Outbound", "action": "Allow", "enabled": "True", "creator": "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "protocol": "Any", "profiles": "Domain", "priority": "65335", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["Any"]},
+    {"name": "MPSSVC_DEFAULT_RULE_OUTBOUND_PRIVATE_{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "display": "MPSSVC Default Rule", "direction": "Outbound", "action": "Allow", "enabled": "True", "creator": "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "protocol": "Any", "profiles": "Private", "priority": "65335", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["Any"]},
+    {"name": "MPSSVC_DEFAULT_RULE_OUTBOUND_PUBLIC_{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "display": "MPSSVC Default Rule", "direction": "Outbound", "action": "Allow", "enabled": "True", "creator": "{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}", "protocol": "Any", "profiles": "Public", "priority": "65335", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["Any"]},
+    {"name": "MPSSVC_LOOPBACK_RULE_IN", "display": "MPSSVC Loopback Allow Rule", "direction": "Inbound", "action": "Allow", "enabled": "True", "creator": "Any", "protocol": "Any", "profiles": "Any", "priority": "0", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["127.0.0.0-127.255.255.255", "::1"]},
+    {"name": "MPSSVC_LOOPBACK_RULE_OUT", "display": "MPSSVC Loopback Allow Rule", "direction": "Outbound", "action": "Allow", "enabled": "True", "creator": "Any", "protocol": "Any", "profiles": "Any", "priority": "0", "source": "Hardcoded", "localPorts": ["Any"], "remotePorts": ["Any"], "localAddresses": ["Any"], "remoteAddresses": ["127.0.0.0-127.255.255.255", "::1"]}
+  ],
+  "saved": [],
+  "programs": [],
+  "programError": ""
+}

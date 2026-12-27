@@ -27,14 +27,22 @@ import (
 
 func root() string       { return filepath.Join(os.Getenv("ProgramData"), "wslpp") }
 func SystemHome() string { return filepath.Join(root(), "data") }
-func Elevate(args []string) (bool, error) {
+
+// Elevated reports whether this process has administrator rights.
+func Elevated() (bool, error) {
 	token, err := windows.OpenCurrentProcessToken()
 	if err != nil {
 		return false, err
 	}
 	defer token.Close()
-	if token.IsElevated() {
-		return false, nil
+	return token.IsElevated(), nil
+}
+
+// Elevate starts this program again with administrator rights and exactly these
+// arguments. It returns false when the process already has those rights.
+func Elevate(args []string) (bool, error) {
+	if elevated, err := Elevated(); err != nil || elevated {
+		return false, err
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -306,6 +314,8 @@ func servicePassword(o InstallOptions) (string, error) {
 func Control(action string) error {
 	d, err := loadDeployment()
 	if os.IsNotExist(err) && action == "uninstall" {
+		// Port rules may still exist when wslpp only ran in the foreground.
+		cleanPortRules()
 		return nil
 	}
 	if err != nil {
@@ -326,7 +336,7 @@ func Control(action string) error {
 	defer m.Disconnect()
 	s, err := m.OpenService(Name)
 	if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) && action == "uninstall" {
-		return removeInstalled(d, filepath.Join(root(), "deployment.json"), removeFirewallRule)
+		return finishUninstall(d, filepath.Join(root(), "deployment.json"), cleanPortRules, removeFirewallRule)
 	}
 	if err != nil {
 		return err
@@ -405,7 +415,7 @@ func Control(action string) error {
 		if err := service.Uninstall(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
 			return err
 		}
-		return removeInstalled(d, filepath.Join(root(), "deployment.json"), removeFirewallRule)
+		return finishUninstall(d, filepath.Join(root(), "deployment.json"), cleanPortRules, removeFirewallRule)
 	case "update":
 		return updateDeployment(d, stop, start)
 	default:
@@ -416,7 +426,7 @@ func Control(action string) error {
 func controlTask(d Deployment, action string) error {
 	if !taskExists() {
 		if action == "uninstall" {
-			return removeInstalled(d, filepath.Join(root(), "deployment.json"), removeFirewallRule)
+			return finishUninstall(d, filepath.Join(root(), "deployment.json"), cleanPortRules, removeFirewallRule)
 		}
 		return errors.New("the wslpp scheduled task is missing; run uninstall, then install")
 	}
@@ -437,7 +447,7 @@ func controlTask(d Deployment, action string) error {
 		if err := schtasks("/Delete", "/TN", Name, "/F"); err != nil {
 			return err
 		}
-		return removeInstalled(d, filepath.Join(root(), "deployment.json"), removeFirewallRule)
+		return finishUninstall(d, filepath.Join(root(), "deployment.json"), cleanPortRules, removeFirewallRule)
 	case "update":
 		return updateDeployment(d, func() error { return stopTask(d) }, func() error { return startTask(d) })
 	default:

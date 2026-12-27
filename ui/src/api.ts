@@ -18,16 +18,46 @@ export interface Discovered {
   decision: 'forwarded' | 'partial' | 'blocked' | 'ignored' | 'udp-disabled' | 'not-predefined' | 'conflict' | 'not-listening'
   local?: number[]
 }
-export interface MirroredPort {
+export interface FirewallAccess {
+  verdict: 'blocked' | 'partial' | 'allowed' | 'unknown'
+  reasons: string[]
+  sources: string[]
+  except?: string[]
+  localAddresses?: string[]
+  profiles?: string[]
+  rules: string[]
+}
+export interface PortRow {
   protocol: 'tcp' | 'udp'
+  // The port other devices connect to.
   port: number
+  wslPort: number
+  handler: 'wslpp' | 'wsl' | ''
   addresses: { address: string; scope: string; family: string }[]
-  verdict: string
+  state: string
+  access: 'everyone' | 'limited' | 'local' | 'none' | 'unknown'
+  sources: string[]
   reasons: string[]
   owners: { pid: number; process?: string; addresses: string[]; confirmed: boolean }[]
+  firewall?: FirewallAccess
+  rule: boolean
+  unusedAllowlist?: string[]
+  commands: { allow?: string; revoke?: string; powershell?: string }
 }
-export interface MirroredReport {
-  ports: MirroredPort[]
+export interface PortRule { name: string; protocol: 'tcp' | 'udp'; port: number; sources: string[]; enabled: boolean; listening: boolean; revoke: string }
+export type DialogRequest = { kind: 'sources' | 'allow' | 'revoke'; row: PortRow } | { kind: 'rule'; rule: PortRule }
+export interface PortsReport {
+  mode: 'nat' | 'mirrored' | ''
+  ports: PortRow[]
+  firewall: {
+    state: 'ok' | 'reading' | 'unreadable' | 'unsupported'
+    error?: string
+    checkedAt?: string
+    localRulesIgnored: boolean
+    programRule: 'present' | 'missing' | 'unknown'
+    checkCommand: string
+  }
+  rules: PortRule[]
   portsError?: string
   windowsListenersError?: string
   windowsAddressesError?: string
@@ -53,8 +83,6 @@ export interface Status {
   wsl: { state: string; distro: string; ip: string; networkMode: string; lastScan?: string; error?: string }
   discovered: Discovered[]
   proxies: ProxyStatus[]
-  // Only present in mirrored mode after a successful scan.
-  mirrored?: MirroredReport
 }
 export interface ConfigDocument {
   revision: string
@@ -86,5 +114,7 @@ export const api = {
   }),
   logs: () => request<LogEntry[]>('/logs'),
   network: () => request<NetworkReport>('/network'),
+  // Read-only, like the whole API except PUT /config.
+  ports: (refresh: boolean) => request<PortsReport>(refresh ? '/ports?refresh=1' : '/ports'),
   distros: () => request<Distro[]>('/distros')
 }

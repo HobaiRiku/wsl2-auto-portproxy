@@ -72,7 +72,7 @@ export function fromConfig(config: unknown, t: Translate): ConfigForm {
 
 const validPort = (p: unknown): p is number => typeof p === 'number' && Number.isInteger(p) && p >= 1 && p <= 65535
 const ipv4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
-const validSource = (s: string) => {
+export const validSource = (s: string) => {
   const [ip, bits, extra] = s.trim().split('/')
   if (extra !== undefined || !ip) return false
   const v4 = ipv4.test(ip)
@@ -80,6 +80,16 @@ const validSource = (s: string) => {
   if (bits === undefined) return true
   const n = Number(bits)
   return /^\d+$/.test(bits) && n <= (v4 ? 32 : 128)
+}
+
+// Changes the allowed sources of one Windows port and keeps everything else.
+// No list means everyone; an empty one means this PC only.
+export function withSources(config: JSONObject, protocol: Protocol, port: number, sources: string[] | null): JSONObject {
+  const allowlist = both(config.allowlist)
+  const rules = { ...both(allowlist[protocol]) }
+  delete rules[port]
+  if (sources) rules[port] = sources.map((s) => s.trim())
+  return { ...config, allowlist: { ...allowlist, [protocol]: rules } }
 }
 
 // Returns the config object, or the list of problems that block saving.

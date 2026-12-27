@@ -2,16 +2,21 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"testing"
 
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/controller"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/hvfirewall"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/logbuffer"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/netmode"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/registry"
@@ -71,6 +76,55 @@ func TestNetworkIsReadOnly(t *testing.T) {
 	for _, method := range []string{"POST", "PUT", "DELETE"} {
 		if response := request(t, server, method, "/api/network", "{}"); response.StatusCode != 404 && response.StatusCode != 405 {
 			t.Fatalf("%s: %d", method, response.StatusCode)
+		}
+	}
+}
+
+// The API has no login, so no route may write to the firewall or start an
+// elevated process. Config remains the only thing it can change.
+func TestOnlyConfigCanBeWritten(t *testing.T) {
+	r := registry.New(filepath.Join(t.TempDir(), "config.json"))
+	c := controller.New(r, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
+	refreshes := []bool{}
+	server := httptest.NewUnstartedServer(nil)
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	server.Config.Handler = New(Options{Registry: r, Controller: c, Logs: &logbuffer.Buffer{}, Port: port, Web: http.NotFoundHandler(), Firewall: func(_ context.Context, refresh bool) hvfirewall.View {
+		refreshes = append(refreshes, refresh)
+		return hvfirewall.View{State: "unreadable", Error: "denied"}
+	}})
+	server.Start()
+	t.Cleanup(server.Close)
+	body, _ := io.ReadAll(request(t, server, "GET", "/api/ports?refresh=1", "").Body)
+	if !bytes.Contains(body, []byte(`"mode":"","ports":[],"firewall":{"state":"unreadable","error":"denied"`)) || !slices.Equal(refreshes, []bool{true}) {
+		t.Fatalf("%s %v", body, refreshes)
+	}
+	for _, path := range []string{"health", "status", "distros", "network", "ports", "ports/allow", "ports/revoke", "ports/clean", "ports/tcp/8080", "firewall", "firewall/rules", "rules", "port", "elevate", "logs", ""} {
+		for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+			if response := request(t, server, method, "/api/"+path, "{}"); response.StatusCode != 404 && response.StatusCode != 405 {
+				t.Errorf("%s /api/%s: %d", method, path, response.StatusCode)
+			}
+		}
+	}
+	if len(refreshes) != 1 {
+		t.Errorf("a write method reached the firewall: %v", refreshes)
+	}
+	source, err := os.ReadFile("api.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := regexp.MustCompile(`HandleFunc\("([A-Z]+) ([^"]+)"`).FindAllSubmatch(source, -1)
+	writes := []string{}
+	for _, route := range routes {
+		if string(route[1]) != "GET" {
+			writes = append(writes, string(route[1])+" "+string(route[2]))
+		}
+	}
+	if len(routes) < 8 || !slices.Equal(writes, []string{"PUT /api/config"}) {
+		t.Errorf("%d routes, writing: %v", len(routes), writes)
+	}
+	for _, word := range []string{"hvfirewall.Manager", "windowsservice", "os/exec"} {
+		if bytes.Contains(source, []byte(word)) {
+			t.Errorf("the API must not use %s", word)
 		}
 	}
 }
