@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,38 +20,72 @@ import (
 type Runner interface {
 	Output(context.Context, ...string) ([]byte, error)
 }
+
+// CommandRunner runs wsl.exe, for no longer than Timeout when that is set.
 type CommandRunner struct{ Timeout time.Duration }
 
+const (
+	commandTimeout = 5 * time.Second
+	// WSL can take half a minute to let a command into a distribution that
+	// has just started. Stopping the command early gains nothing then.
+	patientTimeout = 45 * time.Second
+	// Listing needs no distribution, but may have to wait for the WSL service.
+	patientListTimeout = 15 * time.Second
+)
+
 func (r CommandRunner) Output(ctx context.Context, args ...string) ([]byte, error) {
-	timeout := r.Timeout
-	if timeout <= 0 {
-		timeout = 5 * time.Second
+	if r.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, r.Timeout)
+		defer cancel()
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "wsl.exe", args...)
-	cmd.Env = append(os.Environ(), "WSL_UTF8=1")
-	cmd.WaitDelay = time.Second
-	hideWindow(cmd)
-	out, err := cmd.Output()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+	stdout, stderr, err := Command(ctx, args...)
+	if errors.Is(err, errStandardRights) || ctx.Err() != nil {
+		return nil, err
 	}
 	if err != nil {
-		detail := ""
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			detail = strings.TrimSpace(decodeWslOutput(exit.Stderr))
-		}
+		command := strings.ReplaceAll(strings.Join(args, " "), probeScript, "<probe>")
+		detail := strings.TrimSpace(stderr)
 		if detail == "" {
-			detail = strings.TrimSpace(decodeWslOutput(out))
+			detail = strings.TrimSpace(stdout)
 		}
 		if detail != "" {
-			return nil, fmt.Errorf("wsl %s: %w: %s", strings.Join(args, " "), err, detail)
+			return nil, fmt.Errorf("wsl %s: %w: %s", command, err, detail)
 		}
-		return nil, fmt.Errorf("wsl %s: %w", strings.Join(args, " "), err)
+		return nil, fmt.Errorf("wsl %s: %w", command, err)
 	}
-	return out, nil
+	return []byte(stdout), nil
+}
+
+// Command runs wsl.exe and returns what it printed, as text. Every WSL command
+// of wslpp goes through here, because this refuses to start one while wslpp has
+// administrator rights. The context is the only limit on how long it takes.
+func Command(ctx context.Context, args ...string) (stdout, stderr string, err error) {
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(name, "WSL_UTF8")
+	})
+	out, errOut, err := runWSL(ctx, args, append(env, "WSL_UTF8=1"))
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return decodeWslOutput(out), decodeWslOutput(errOut), err
+}
+
+// errStandardRights means wsl.exe was not started because it would not have
+// run with standard user rights.
+var errStandardRights = errors.New("no WSL command was run: WSL commands run only with standard user rights")
+
+// pipeDelay bounds the wait for output once a command has ended.
+const pipeDelay = time.Second
+
+// output is cmd.Output with the whole of stderr.
+func output(cmd *exec.Cmd, env []string) (stdout, stderr []byte, err error) {
+	var out, errOut bytes.Buffer
+	cmd.Env, cmd.WaitDelay = env, pipeDelay
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err = cmd.Run()
+	return out.Bytes(), errOut.Bytes(), err
 }
 
 type Snapshot struct {
@@ -59,6 +95,8 @@ type Snapshot struct {
 	NetworkMode string     `json:"networkMode"`
 	LastScan    *time.Time `json:"lastScan,omitempty"`
 	Error       string     `json:"error,omitempty"`
+	ErrorCode   string     `json:"errorCode,omitempty"`
+	Hint        string     `json:"hint,omitempty"`
 	Ports       []Port     `json:"-"`
 	// ModeInferred is set when wslinfo is missing and NAT is only assumed.
 	ModeInferred bool `json:"-"`
@@ -71,6 +109,8 @@ type Snapshot struct {
 	Listeners      []Listener `json:"-"`
 	ListenersError string     `json:"-"`
 	Host           Host       `json:"-"`
+	// VM changes when WSL restarts. It is empty when that cannot be told.
+	VM string `json:"-"`
 }
 
 // Distro is one row of `wsl --list --verbose`.
@@ -84,18 +124,42 @@ type Scanner struct {
 	Runner Runner
 	// Host reads the Windows side in mirrored mode; nil means ReadHost.
 	Host func() Host
+
+	patient bool
 }
 
-func (s Scanner) runner() Runner {
-	if s.Runner == nil {
-		return CommandRunner{}
+// Patient returns a scanner that waits longer, for WSL that has just started.
+// It suits a command the user is waiting for, not a frequent check.
+func (s Scanner) Patient() Scanner {
+	s.patient = true
+	return s
+}
+
+// timeouts returns how long listing and entering a distribution may take.
+func (s Scanner) timeouts() (list, enter time.Duration) {
+	if s.patient {
+		return patientListTimeout, patientTimeout
 	}
-	return s.Runner
+	return commandTimeout, commandTimeout
+}
+
+func (s Scanner) list(ctx context.Context, args ...string) ([]byte, error) {
+	timeout, _ := s.timeouts()
+	return s.output(ctx, timeout, args...)
+}
+
+func (s Scanner) output(ctx context.Context, timeout time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if s.Runner == nil {
+		return CommandRunner{}.Output(ctx, args...)
+	}
+	return s.Runner.Output(ctx, args...)
 }
 
 // Distros lists installed distributions without starting any of them.
 func (s Scanner) Distros(ctx context.Context) ([]Distro, error) {
-	out, err := s.runner().Output(ctx, "--list", "--verbose")
+	out, err := s.list(ctx, "--list", "--verbose")
 	if err != nil {
 		return nil, err
 	}
@@ -132,14 +196,14 @@ func (s Scanner) State(ctx context.Context, distro string) (Snapshot, error) {
 	if target.Version != "2" {
 		return state, fmt.Errorf("distribution %q must use WSL2", state.Distro)
 	}
-	running, err := s.runner().Output(ctx, "--list", "--running", "--quiet")
+	running, err := s.list(ctx, "--list", "--running", "--quiet")
 	if err != nil {
 		return state, err
 	}
 	state.State = "stopped"
 	names := parseLines(decodeWslOutput(running))
 	if containsFold(names, state.Distro) {
-		state.State = "running"
+		state.State, state.VM = "running", virtualMachine()
 	}
 	// Match installed names: the output may be a localized "none running" text.
 	for _, d := range distros {
@@ -155,7 +219,7 @@ var versionPattern = regexp.MustCompile(`\d+(\.\d+){2,}`)
 // Version reads the WSL version without starting WSL. The output is
 // localized, so only the number on the first line is used.
 func (s Scanner) Version(ctx context.Context) (string, error) {
-	out, err := s.runner().Output(ctx, "--version")
+	out, err := s.list(ctx, "--version")
 	if err != nil {
 		return "", err
 	}
@@ -182,6 +246,11 @@ var networkModes = []string{"nat", "mirrored", "none", "bridged", "virtioproxy",
 // KnownNetworkMode reports whether WSL recognizes mode, in any letter case.
 func KnownNetworkMode(mode string) bool { return containsFold(networkModes, mode) }
 
+// ScanPatient is Scan by a Patient scanner.
+func (s Scanner) ScanPatient(ctx context.Context, distro string) (Snapshot, error) {
+	return s.Patient().Scan(ctx, distro)
+}
+
 func (s Scanner) Scan(ctx context.Context, distro string) (Snapshot, error) {
 	state, err := s.State(ctx, distro)
 	if err != nil {
@@ -194,9 +263,13 @@ func (s Scanner) Scan(ctx context.Context, distro string) (Snapshot, error) {
 	}
 	// WSL has no atomic 'execute only if running'; a distribution stopping
 	// between State and this call is the remaining, documented race.
-	out, err := s.runner().Output(ctx, "--distribution", state.Distro, "--exec", "sh", "-c", probeScript)
-	if err != nil {
+	_, probeTimeout := s.timeouts()
+	out, err := s.output(ctx, probeTimeout, "--distribution", state.Distro, "--exec", "sh", "-c", probeScript)
+	if ctx.Err() != nil || errors.Is(err, errStandardRights) {
 		return state, err
+	}
+	if err != nil {
+		return state, entryError(state.Distro, err, probeTimeout)
 	}
 	sections, err := parseProbe(decodeWslOutput(out))
 	if err != nil {

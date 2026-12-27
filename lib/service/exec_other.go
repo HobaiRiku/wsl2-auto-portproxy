@@ -2,6 +2,11 @@
 
 package service
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+)
 
-func hideWindow(*exec.Cmd) {}
+func runWSL(ctx context.Context, args, env []string) (stdout, stderr []byte, err error) {
+	return output(exec.CommandContext(ctx, "wsl.exe", args...), env)
+}

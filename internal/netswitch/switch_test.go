@@ -559,6 +559,39 @@ func TestSlowStart(t *testing.T) {
 	}
 }
 
+// Before the confirmation too, WSL may take half a minute to answer.
+func TestFirstReadIsPatient(t *testing.T) {
+	p := newPC(t, before)
+	s := p.switcher()
+	shortest := map[string]time.Duration{}
+	s.WSL = func(ctx context.Context, args ...string) (string, string, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Errorf("%q has no time limit", args)
+		}
+		left := time.Until(deadline)
+		if known, seen := shortest[args[0]]; !seen || left < known {
+			shortest[args[0]] = left
+		}
+		return p.wsl(ctx, args...)
+	}
+	if err := s.Set(p.context(), "mirrored", Options{}); !errors.Is(err, errDeclined) {
+		t.Fatal(err)
+	}
+	if _, err := Version(context.Background(), func(ctx context.Context, args ...string) (string, string, error) {
+		deadline, _ := ctx.Deadline()
+		shortest[args[0]] = time.Until(deadline)
+		return "WSL version: 2.4.11.0", "", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for command, want := range map[string]time.Duration{"--list": 10 * time.Second, "--version": 10 * time.Second, "--distribution": 40 * time.Second} {
+		if shortest[command] < want {
+			t.Errorf("%s: only %s", command, shortest[command])
+		}
+	}
+}
+
 func TestNewDistributionAsksAgain(t *testing.T) {
 	start := func(p *pc) { p.onQuestion = func(n int) { p.running = []string{"Ubuntu", "Debian"} } }
 	p := newPC(t, before)

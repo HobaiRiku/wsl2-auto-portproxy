@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fixtureRunner struct {
@@ -111,5 +112,33 @@ func TestProbeCommandFailureIsReported(t *testing.T) {
 	_, err := (Scanner{Runner: r}).Scan(context.Background(), "")
 	if err == nil || !strings.Contains(err.Error(), "ip: not found") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+type deadlineRunner struct {
+	fixtureRunner
+	probe, list time.Duration
+}
+
+func (r *deadlineRunner) Output(ctx context.Context, args ...string) ([]byte, error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return nil, errors.New("command without a time limit")
+	}
+	limit := &r.list
+	if args[0] == "--distribution" {
+		limit = &r.probe
+	}
+	*limit = time.Until(deadline)
+	return r.fixtureRunner.Output(ctx, args...)
+}
+func TestScanTimeLimits(t *testing.T) {
+	near := func(got, want time.Duration) bool { return got <= want && got > want-2*time.Second }
+	r := &deadlineRunner{fixtureRunner: fixtureRunner{running: "Ubuntu Test"}}
+	if _, err := (Scanner{Runner: r}).Scan(context.Background(), ""); err != nil || !near(r.list, commandTimeout) || !near(r.probe, commandTimeout) {
+		t.Fatalf("list %s, probe %s, %v", r.list, r.probe, err)
+	}
+	if _, err := (Scanner{Runner: r}).ScanPatient(context.Background(), ""); err != nil || !near(r.list, patientListTimeout) || !near(r.probe, patientTimeout) {
+		t.Fatalf("patient: list %s, probe %s, %v", r.list, r.probe, err)
 	}
 }

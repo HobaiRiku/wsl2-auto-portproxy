@@ -95,6 +95,11 @@ func (s *Switcher) prepare() {
 	s.reader = bufio.NewReader(s.In)
 }
 
+// scanner waits as long as WSL needs, because the user is waiting for the answer.
+func (s *Switcher) scanner() service.Scanner {
+	return service.Scanner{Runner: runner{s.WSL}}.Patient()
+}
+
 func (s *Switcher) say(format string, args ...any) { fmt.Fprintf(s.Out, format+"\n", args...) }
 
 // open does the checks that come before anything else, and reads the state.
@@ -131,7 +136,7 @@ func (s *Switcher) open(ctx context.Context, o Options) (*store, change, error) 
 	if c.previous, err = wslconfig.LoadRecord(profile); err != nil {
 		return nil, c, err
 	}
-	scanner := service.Scanner{Runner: runner{s.WSL}}
+	scanner := s.scanner()
 	c.state, err = scanner.Scan(ctx, o.Distro)
 	if err != nil && c.state.State != "running" {
 		return nil, c, fmt.Errorf("cannot find the WSL distribution to check the result with: %w", err)
@@ -140,7 +145,7 @@ func (s *Switcher) open(ctx context.Context, o Options) (*store, change, error) 
 		s.say("Note: the current network mode could not be read: %s", plain(err.Error()))
 		c.state.Error = err.Error()
 	}
-	c.running, err = service.RunningDistros(ctx, runner{s.WSL})
+	c.running, err = scanner.Running(ctx)
 	if err != nil {
 		return nil, c, fmt.Errorf("cannot list the running distributions: %w", err)
 	}
@@ -530,7 +535,7 @@ func (s *Switcher) sayOthers(c change) {
 // askAgain lists the distributions once more right before they are ended, and
 // asks again when the user has not seen all of them.
 func (s *Switcher) askAgain(ctx context.Context, c change, o Options) ([]string, error) {
-	now, err := service.RunningDistros(ctx, runner{s.WSL})
+	now, err := s.scanner().Running(ctx)
 	if ctx.Err() != nil {
 		return nil, errInterrupted
 	}

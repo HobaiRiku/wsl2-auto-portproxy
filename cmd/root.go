@@ -163,15 +163,15 @@ func Execute(version string) error {
 		if err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		scanner := patientScanner()
+		scanner := service.Scanner{}.Patient()
 		distros, listErr := scanner.Distros(ctx)
 		state, scanErr := scanner.Scan(ctx, doctorDistro)
 		if scanErr != nil {
-			state.Error = scanErr.Error()
+			state.Fail(scanErr)
 		} else if listErr != nil {
-			state.Error = listErr.Error()
+			state.Fail(listErr)
 		}
 		listening := make([]string, 0, len(state.Ports))
 		for _, p := range state.Ports {
@@ -203,14 +203,17 @@ func Execute(version string) error {
 	var networkDistro string
 	networkCmd := &cobra.Command{Use: "network", Short: "Check the WSL network mode"}
 	networkStatus := &cobra.Command{Use: "status", Short: "Compare the network mode in use with .wslconfig, without starting WSL", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		state, err := patientScanner().Scan(ctx, networkDistro)
+		state, err := service.Scanner{}.Patient().Scan(ctx, networkDistro)
 		if err != nil {
-			state.Error = err.Error()
+			state.Fail(err)
 		}
 		for _, line := range new(netmode.Checker).Check(state).Lines() {
 			fmt.Fprintln(cmd.OutOrStdout(), line)
+		}
+		if state.Hint != "" {
+			fmt.Fprintln(cmd.OutOrStdout(), state.Hint)
 		}
 		return nil
 	}}
@@ -417,9 +420,4 @@ func printJSON(out io.Writer, data json.RawMessage) error {
 	}
 	_, err := fmt.Fprintln(out, formatted.String())
 	return err
-}
-
-// patientScanner allows for a first answer from WSL that takes half a minute.
-func patientScanner() service.Scanner {
-	return service.Scanner{Runner: service.CommandRunner{Timeout: 45 * time.Second}}
 }

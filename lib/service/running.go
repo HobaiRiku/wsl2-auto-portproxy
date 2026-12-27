@@ -2,14 +2,14 @@ package service
 
 import "context"
 
-// RunningDistros names the installed distributions that are running, without
-// starting any.
-func RunningDistros(ctx context.Context, runner Runner) ([]string, error) {
-	installed, err := (Scanner{Runner: runner}).Distros(ctx)
+// Running names the installed distributions that are running, without starting
+// any.
+func (s Scanner) Running(ctx context.Context) ([]string, error) {
+	installed, err := s.Distros(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out, err := runner.Output(ctx, "--list", "--running", "--quiet")
+	out, err := s.list(ctx, "--list", "--running", "--quiet")
 	if err != nil {
 		return nil, err
 	}
@@ -22,6 +22,3 @@ func RunningDistros(ctx context.Context, runner Runner) ([]string, error) {
 	}
 	return running, nil
 }
-
-// DecodeOutput converts what wsl.exe printed to text.
-func DecodeOutput(b []byte) string { return decodeWslOutput(b) }
