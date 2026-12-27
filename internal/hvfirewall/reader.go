@@ -92,10 +92,18 @@ func (r *Reader) read(done chan struct{}) {
 	close(done)
 }
 
+// errNoRules covers a read that succeeds but is not complete: Windows has
+// built-in rules, so an empty list may only mean that this account cannot see
+// them. Taking it at its word would show open ports as blocked.
+var errNoRules = errors.New("Windows returned no active Hyper-V firewall rules, which can mean that this account may not read them")
+
 // NewView turns the result of one read into a state.
 func NewView(p Policy, err error, at time.Time) View {
 	if errors.Is(err, ErrUnsupported) {
 		return View{State: "unsupported", CheckedAt: at}
+	}
+	if err == nil && len(p.Rules) == 0 {
+		err = errNoRules
 	}
 	if err != nil {
 		return View{State: "unreadable", Error: err.Error(), CheckedAt: at}

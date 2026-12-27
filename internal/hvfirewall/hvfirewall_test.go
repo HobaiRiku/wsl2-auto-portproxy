@@ -457,7 +457,7 @@ func TestReader(t *testing.T) {
 	r := &Reader{now: func() time.Time { return now }, wait: 20 * time.Millisecond, Run: func(context.Context, string, []byte) ([]byte, error) {
 		started <- struct{}{}
 		<-release
-		return []byte(`{}`), nil
+		return []byte(`{"rules":[{"name":"web"}]}`), nil
 	}}
 	ctx := context.Background()
 	if v := r.View(ctx, false); v.State != "reading" {

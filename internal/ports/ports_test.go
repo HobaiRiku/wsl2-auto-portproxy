@@ -28,7 +28,8 @@ func rule(name string, port string, sources ...string) hvfirewall.Rule {
 	return hvfirewall.Rule{Name: name, DisplayName: name, Direction: "Inbound", Action: "Allow", Enabled: "True", Creator: hvfirewall.WSLCreator, Protocol: "TCP", Profiles: "Any", Priority: "2", LocalPorts: []string{port}, RemoteAddresses: sources}
 }
 func view(rules ...hvfirewall.Rule) hvfirewall.View {
-	p := hvfirewall.Policy{Rules: rules, Saved: rules, Settings: []hvfirewall.Setting{{Creator: hvfirewall.WSLCreator, Enabled: "True", Inbound: "Block"}}}
+	unrelated := rule("unrelated", "1", "Any") // there is always some rule
+	p := hvfirewall.Policy{Rules: append([]hvfirewall.Rule{unrelated}, rules...), Saved: rules, Settings: []hvfirewall.Setting{{Creator: hvfirewall.WSLCreator, Enabled: "True", Inbound: "Block"}}}
 	return hvfirewall.NewView(p, nil, time.Unix(1, 0))
 }
 func mirrored(ports ...reachability.Port) controller.Status {
@@ -107,6 +108,31 @@ func TestUnreadFirewallIsUnknown(t *testing.T) {
 		if got.Firewall.ProgramRule != "unknown" || got.Firewall.State != state {
 			t.Errorf("%s: %+v", state, got.Firewall)
 		}
+	}
+}
+
+// A standard user may get an empty answer instead of an error.
+func TestReadWithoutRulesIsUnknown(t *testing.T) {
+	settings := []hvfirewall.Setting{{Creator: hvfirewall.WSLCreator, Enabled: "True", Inbound: "Block"}}
+	for name, p := range map[string]hvfirewall.Policy{"nothing": {}, "only settings": {Settings: settings}} {
+		got := Build(mirrored(wslPort(8080, "firewall-not-checked")), config.Config{}, hvfirewall.NewView(p, nil, time.Unix(1, 0)), `C:\wslpp.exe`, "192.168.1.0/24")
+		if port := got.Ports[0]; port.State != "unknown" || port.Access != "unknown" || port.Commands.PowerShell != "" || port.Commands.Allow == "" {
+			t.Errorf("%s: %+v", name, port)
+		}
+		if got.Firewall.State != "unreadable" || got.Firewall.Error == "" || got.Firewall.ProgramRule != "unknown" {
+			t.Errorf("%s: %+v", name, got.Firewall)
+		}
+	}
+}
+
+// Without the firewall, a limited mapping must not look safe.
+func TestLimitedMappingWithUnreadFirewall(t *testing.T) {
+	status := mirrored(wslPort(22, "firewall-not-checked"))
+	status.Mappings = []controller.Mapping{{Protocol: "tcp", Port: 666, WSLPort: 22, State: "forwarded", Owners: []reachability.Owner{}}}
+	c := parse(t, `{"allowlist":{"tcp":{"666":["10.0.0.5"]}}}`)
+	got := Build(status, c, hvfirewall.View{State: "unreadable", Error: "denied"}, "", "").Ports[1]
+	if got.State != "forwarded" || got.Access != "limited" || !slices.Equal(got.Reasons, []string{"direct-unknown"}) {
+		t.Errorf("%+v", got)
 	}
 }
 
@@ -189,6 +215,7 @@ func TestProgramRule(t *testing.T) {
 		"disabled": {hvfirewall.Policy{Programs: []hvfirewall.Program{{Program: exe, Enabled: "False", Action: "Allow"}}}, "missing"},
 		"error":    {hvfirewall.Policy{ProgramError: "denied"}, "unknown"},
 	} {
+		test.policy.Rules = []hvfirewall.Rule{rule("web", "80", "Any")}
 		if got := Build(controller.Status{}, config.Config{}, hvfirewall.NewView(test.policy, nil, time.Unix(1, 0)), exe, "").Firewall.ProgramRule; got != test.want {
 			t.Errorf("%s: %s", name, got)
 		}

@@ -179,7 +179,8 @@ const zh = {
       'limited-address': '服务只在所列的 Windows 网卡地址上监听。',
       'ipv6-only': '服务只接收 IPv6 连接。',
       'same-number': '这个端口在 Windows 上号码相同，可以直接访问，不需要映射；是否放行由防火墙决定。',
-      'direct-open': '防火墙也允许其他设备直接连到 WSL 端口 {port}，可以绕过这里的访问限制。如不需要，请撤销对该 WSL 端口的放行。'
+      'direct-open': '防火墙也允许其他设备直接连到 WSL 端口 {port}，可以绕过这里的访问限制。如不需要，请撤销对该 WSL 端口的放行。',
+      'direct-unknown': '无法确认防火墙是否也允许其他设备直接连到 WSL 端口 {port}。如果允许，就能绕过这里的访问限制。'
     }
   },
   ports: {
@@ -226,7 +227,7 @@ const zh = {
     recheck: '重新检查',
     firewallState: {
       reading: '正在读取防火墙，稍后自动显示。',
-      unreadable: '无法读取防火墙，相关端口显示为“未知”。',
+      unreadable: '无法读取防火墙，相关端口显示为“未知”，也无法确认 wslpp 是否创建过规则。放行、撤销和清理命令不受影响，会以管理员身份重新读取。',
       unsupported: '这个系统没有 Hyper-V 防火墙命令。'
     },
     checkManually: '可在管理员 PowerShell 中运行以下命令查看规则：',
@@ -349,8 +350,8 @@ const en: Messages = {
     lastScan: 'Last scan {time}',
     scanError: 'Scan error',
     scanStopped: 'Scan stopped',
-    unreachable: 'Cannot reach the service',
     entryTimeoutHint: 'WSL is running but does not answer wslpp. WSL may be stuck, which can affect other windows too. To try to fix this, save your work in WSL, run wsl --shutdown, then start WSL again. wslpp retries less often until it can read WSL, and checks again soon after WSL restarts.',
+    unreachable: 'Cannot reach the service',
     configNotApplied: 'Config not applied',
     mirroredTitle: 'Mirrored networking detected',
     mirroredBody: 'In mirrored mode, wslpp only forwards port mappings that change the number. WSL receives all other ports directly. See Ports for the state of each port.',
@@ -509,7 +510,8 @@ const en: Messages = {
       'limited-address': 'The service only listens on the Windows adapter addresses shown.',
       'ipv6-only': 'The service only accepts IPv6 connections.',
       'same-number': 'The port has the same number on Windows, so it needs no mapping. The firewall decides who can connect.',
-      'direct-open': 'The firewall also lets other devices connect to WSL port {port} directly, past the access limit here. If that is not intended, undo what allows that WSL port.'
+      'direct-open': 'The firewall also lets other devices connect to WSL port {port} directly, past the access limit here. If that is not intended, undo what allows that WSL port.',
+      'direct-unknown': 'It is unclear whether the firewall also lets other devices connect to WSL port {port} directly. If it does, they can get past the access limit here.'
     }
   },
   ports: {
@@ -556,7 +558,7 @@ const en: Messages = {
     recheck: 'Check again',
     firewallState: {
       reading: 'Reading the firewall. The result will appear shortly.',
-      unreadable: 'The firewall could not be read, so the affected ports are shown as unknown.',
+      unreadable: 'The firewall could not be read, so the affected ports are shown as unknown, and so is whether wslpp has added rules. The commands to allow, revoke and clean still work, because they read it again as administrator.',
       unsupported: 'This system has no Hyper-V firewall commands.'
     },
     checkManually: 'To see the rules yourself, run this in PowerShell as administrator:',
@@ -678,9 +680,9 @@ const ja: Messages = {
     lastScan: '最終スキャン {time}',
     scanError: 'スキャン異常',
     scanStopped: 'スキャン停止',
+    entryTimeoutHint: 'WSL は実行中ですが、wslpp に応答しません。WSL が停止状態に陥っている可能性があり、ほかのウィンドウにも影響することがあります。対処するには、WSL での作業を保存して wsl --shutdown を実行し、WSL を起動し直してみてください。読み取れるようになるまで wslpp は再試行の間隔を空け、WSL の再起動後はすぐに再確認します。',
     unreachable: 'サービスに接続できません',
     configNotApplied: '設定が適用されていません',
-    entryTimeoutHint: 'WSL は実行中ですが、wslpp に応答しません。WSL が停止状態に陥っている可能性があり、ほかのウィンドウにも影響することがあります。対処するには、WSL での作業を保存して wsl --shutdown を実行し、WSL を起動し直してみてください。読み取れるようになるまで wslpp は再試行の間隔を空け、WSL の再起動後はすぐに再確認します。',
     mirroredTitle: 'mirrored ネットワークを検出しました',
     mirroredBody: 'mirrored モードでは、wslpp は番号を変えるマッピングのみを転送し、その他のポートは WSL が直接受信します。各ポートの状態は「ポート」画面で確認できます。',
     requestFailed: 'リクエストに失敗しました ({status})',
@@ -838,7 +840,8 @@ const ja: Messages = {
       'limited-address': 'サービスは表示された Windows アダプターのアドレスでのみ待ち受けています。',
       'ipv6-only': 'サービスは IPv6 接続のみ受け付けます。',
       'same-number': 'Windows でも同じ番号のため、マッピングは不要です。接続の可否はファイアウォールが決めます。',
-      'direct-open': 'ファイアウォールは WSL ポート {port} への直接接続も許可しており、ここでのアクセス制限を回避できます。不要な場合は、その WSL ポートの許可を取り消してください。'
+      'direct-open': 'ファイアウォールは WSL ポート {port} への直接接続も許可しており、ここでのアクセス制限を回避できます。不要な場合は、その WSL ポートの許可を取り消してください。',
+      'direct-unknown': 'ファイアウォールが WSL ポート {port} への直接接続も許可しているか確認できません。許可されている場合、ここでのアクセス制限を回避できます。'
     }
   },
   ports: {
@@ -885,7 +888,7 @@ const ja: Messages = {
     recheck: '再確認',
     firewallState: {
       reading: 'ファイアウォールを読み取り中です。まもなく表示されます。',
-      unreadable: 'ファイアウォールを読み取れないため、該当するポートは「不明」と表示されます。',
+      unreadable: 'ファイアウォールを読み取れないため、該当するポートは「不明」と表示され、wslpp が追加したルールの有無も確認できません。許可・取り消し・クリーンアップのコマンドは管理者として読み取り直すため、そのまま使えます。',
       unsupported: 'このシステムには Hyper-V ファイアウォールのコマンドがありません。'
     },
     checkManually: 'ルールを確認するには、管理者の PowerShell で次のコマンドを実行してください：',

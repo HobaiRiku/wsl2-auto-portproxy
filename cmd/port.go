@@ -213,8 +213,14 @@ func (ops portOperations) revoke(cmd *cobra.Command, t target) error {
 				return ports.RevokeConfig(cfg, t.protocol, int64(t.port))
 			})
 			rule := slices.ContainsFunc(report.Rules, func(r ports.Rule) bool { return r.Protocol == t.protocol && r.Port == int64(t.port) })
-			if err != nil || !rule {
+			if err != nil {
 				return err
+			}
+			if !rule && report.Firewall.State != "ok" {
+				fmt.Fprintln(cmd.OutOrStdout(), "Note: the Hyper-V firewall could not be read, so there may also be a rule of wslpp for this port number. wslpp port clean lists and removes all of them.")
+			}
+			if !rule {
+				return nil
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), "There is also a Hyper-V firewall rule of wslpp for this port number.")
 			return ops.asAdministrator(cmd, "revoke", t)
@@ -570,7 +576,7 @@ func printPorts(out io.Writer, report ports.Report) error {
 		fmt.Fprintln(out, note)
 	}
 	if report.Firewall.State == "unreadable" {
-		fmt.Fprintf(out, "The firewall could not be read: %s\nCheck it in an elevated PowerShell:\n  %s\n", plain(report.Firewall.Error), hvfirewall.CheckCommand)
+		fmt.Fprintf(out, "The firewall could not be read: %s\nWhether wslpp has added rules is not known either; wslpp port revoke and wslpp port clean check that as administrator.\nTo see the rules, run this in an elevated PowerShell:\n  %s\n", plain(report.Firewall.Error), hvfirewall.CheckCommand)
 	}
 	if len(report.Rules) == 0 {
 		return nil
@@ -622,6 +628,9 @@ func mappingFooter(list []ports.Port) []string {
 	for _, p := range list {
 		if slices.Contains(p.Reasons, "direct-open") {
 			out = append(out, fmt.Sprintf("WARNING: the allowlist of %s %d can be bypassed: the firewall also lets other devices connect to WSL port %d directly.", strings.ToUpper(p.Protocol), p.Port, p.WSLPort))
+		}
+		if slices.Contains(p.Reasons, "direct-unknown") {
+			out = append(out, fmt.Sprintf("Note: it is not known whether the firewall also lets other devices connect to WSL port %d directly, which would bypass the allowlist of %s %d.", p.WSLPort, strings.ToUpper(p.Protocol), p.Port))
 		}
 	}
 	return out

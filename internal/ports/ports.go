@@ -54,7 +54,8 @@ type Port struct {
 	Firewall  *hvfirewall.Access     `json:"firewall,omitempty"`
 	// Mapped is a port mapping in mirrored mode. The config decides about it,
 	// not the Hyper-V firewall. Its reason direct-open means that the WSL port
-	// can also be reached without wslpp, past the allowlist.
+	// can also be reached without wslpp, past the allowlist; direct-unknown
+	// means that this could not be determined.
 	Mapped bool `json:"mapped"`
 	// Rule reports that wslpp added a firewall rule for the port.
 	Rule bool `json:"rule"`
@@ -273,8 +274,8 @@ func withMappings(list []Port, mappings []controller.Mapping, c config.Config, s
 		p := Port{Protocol: m.Protocol, Port: m.Port, WSLPort: m.WSLPort, Mapped: true, State: m.State, Access: "none", Addresses: []reachability.Address{}, Sources: []string{}, Reasons: []string{}, Owners: m.Owners}
 		p.proxied(c, subnet, slices.Contains(allowable, m.State))
 		_, limited := allowlist(c, m.Protocol, m.Port)
-		if limited && p.Handler == "wslpp" && target != nil && (target.Access == "everyone" || target.Access == "limited") {
-			p.Reasons = append(p.Reasons, "direct-open")
+		if limited && p.Handler == "wslpp" && target != nil {
+			p.Reasons = append(p.Reasons, directReasons[target.Access]...)
 		}
 		rows = append(rows, p)
 	}
@@ -282,6 +283,10 @@ func withMappings(list []Port, mappings []controller.Mapping, c config.Config, s
 	sortPorts(list)
 	return list
 }
+
+// directReasons tells whether the WSL port of a limited mapping can be reached
+// past the allowlist, by who may connect to it directly.
+var directReasons = map[string][]string{"everyone": {"direct-open"}, "limited": {"direct-open"}, "unknown": {"direct-unknown"}}
 
 func suggestion(sources []string, subnet string) []string {
 	if len(sources) > 0 {
@@ -343,6 +348,9 @@ func direct(m reachability.Port, c config.Config, view hvfirewall.View, subnet s
 	}
 	ignored := view.Policy != nil && view.Policy.LocalRulesIgnored()
 	p.Commands = commands(p, sources, subnet, view.State != "unsupported" && !ignored)
+	if view.Policy == nil {
+		p.Commands.PowerShell = "" // wslpp's rule may exist already
+	}
 	return p
 }
 

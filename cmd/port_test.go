@@ -373,6 +373,12 @@ func TestMappingFooter(t *testing.T) {
 		t.Errorf("%v\n%s", err, out)
 	}
 	out.Reset()
+	report.Ports[0].Reasons = []string{"direct-unknown"}
+	report.Firewall = ports.Firewall{State: "unreadable", Error: "denied"}
+	if err := printPorts(out, report); err != nil || !strings.Contains(out.String(), "it is not known whether the firewall also lets other devices connect to WSL port 22") || !strings.Contains(out.String(), "Whether wslpp has added rules is not known") || strings.Contains(out.String(), "WARNING") {
+		t.Errorf("unread firewall: %v\n%s", err, out)
+	}
+	out.Reset()
 	report.Ports = []ports.Port{{Protocol: "udp", Port: 5353, WSLPort: 53, Mapped: true, State: "not-listening"}}
 	if err := printPorts(out, report); err != nil || !strings.Contains(out.String(), "larger than 1472 bytes are lost") {
 		t.Errorf("UDP: %v\n%s", err, out)
