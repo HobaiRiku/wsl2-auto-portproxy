@@ -14,7 +14,7 @@ wslpp (wsl2-auto-portproxy) forwards ports from WSL 2 to Windows. It finds the p
 
 ## Requirements
 
-- Windows on x64 or ARM64, with a WSL 2 distribution using the default NAT networking. In any other mode, such as [mirrored](#do-you-need-wslpp), wslpp pauses forwarding.
+- Windows on x64 or ARM64, with a WSL 2 distribution using the default NAT networking. In any other mode, such as [mirrored](#mirrored-networking), wslpp pauses forwarding.
 - The `ip` and `ss` commands in that distribution. Both come from `iproute2`, which many distributions preinstall.
 - Services in WSL must listen on `0.0.0.0`, `[::]` or the distribution's `eth0` address. Services that only listen on `127.0.0.1` are not forwarded.
 
@@ -133,6 +133,18 @@ If an edit makes the config invalid, wslpp keeps using the last valid one. If th
 Every 2 seconds, wslpp checks whether the distribution is running, then reads its IP address and listening ports. It opens the matching ports on Windows and relays traffic to WSL. If another program already uses a Windows port, wslpp shows it as blocked and keeps retrying.
 
 When the distribution is stopped, wslpp closes its ports and waits. It does not start WSL for you, including after a reboot.
+
+## Mirrored networking
+
+wslpp does not forward ports in mirrored mode, so `predefined` and `allowlist` have no effect there. The web interface lists the ports listening in WSL instead, with problems it can detect: services that only listen on loopback or inside WSL, ports that Windows reserves, and ports also used by a Windows program. **It does not check firewalls**, so a port with no problem found may still be blocked.
+
+To see which network mode WSL uses, and why it may differ from `.wslconfig`, run this in your own terminal:
+
+```powershell
+.\wslpp.exe network status
+```
+
+It only reads settings and never starts WSL. `wslpp doctor` includes the same check.
 
 ## Security
 

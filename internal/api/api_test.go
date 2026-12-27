@@ -13,7 +13,9 @@ import (
 
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/controller"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/logbuffer"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/netmode"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/registry"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/service"
 )
 
 func testServer(t *testing.T) (*httptest.Server, *registry.Registry) {
@@ -50,6 +52,26 @@ func TestLoopbackNeedsNoLogin(t *testing.T) {
 	}
 	if response := request(t, server, "POST", "/api/session", "{}"); response.StatusCode != 404 && response.StatusCode != 405 {
 		t.Fatalf("session endpoint still served: %d", response.StatusCode)
+	}
+}
+func TestNetworkIsReadOnly(t *testing.T) {
+	r := registry.New(filepath.Join(t.TempDir(), "config.json"))
+	c := controller.New(r, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
+	server := httptest.NewUnstartedServer(nil)
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	server.Config.Handler = New(Options{Registry: r, Controller: c, Logs: &logbuffer.Buffer{}, Port: port, Web: http.NotFoundHandler(), Network: func(s service.Snapshot) netmode.Report {
+		return netmode.Report{WSLState: s.State, Effective: "unknown", Status: "unknown"}
+	}})
+	server.Start()
+	t.Cleanup(server.Close)
+	body, _ := io.ReadAll(request(t, server, "GET", "/api/network", "").Body)
+	if !bytes.Contains(body, []byte(`"status":"unknown"`)) {
+		t.Fatalf("%s", body)
+	}
+	for _, method := range []string{"POST", "PUT", "DELETE"} {
+		if response := request(t, server, method, "/api/network", "{}"); response.StatusCode != 404 && response.StatusCode != 405 {
+			t.Fatalf("%s: %d", method, response.StatusCode)
+		}
 	}
 }
 func TestConfigValidationAndRevisionConflict(t *testing.T) {

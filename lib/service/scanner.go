@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,6 +60,17 @@ type Snapshot struct {
 	LastScan    *time.Time `json:"lastScan,omitempty"`
 	Error       string     `json:"error,omitempty"`
 	Ports       []Port     `json:"-"`
+	// ModeInferred is set when wslinfo is missing and NAT is only assumed.
+	ModeInferred bool `json:"-"`
+	// StartedAt is when the WSL virtual machine booted; nil when unreadable.
+	StartedAt *time.Time `json:"-"`
+	// OthersRunning tells a stopped target apart from a stopped WSL: the
+	// virtual machine keeps its network mode while any distribution runs.
+	OthersRunning bool `json:"-"`
+	// Mirrored mode only: every listener with its address, and the Windows side.
+	Listeners      []Listener `json:"-"`
+	ListenersError string     `json:"-"`
+	Host           Host       `json:"-"`
 }
 
 // Distro is one row of `wsl --list --verbose`.
@@ -70,6 +82,8 @@ type Distro struct {
 
 type Scanner struct {
 	Runner Runner
+	// Host reads the Windows side in mirrored mode; nil means ReadHost.
+	Host func() Host
 }
 
 func (s Scanner) runner() Runner {
@@ -123,16 +137,50 @@ func (s Scanner) State(ctx context.Context, distro string) (Snapshot, error) {
 		return state, err
 	}
 	state.State = "stopped"
-	if containsFold(parseLines(decodeWslOutput(running)), state.Distro) {
+	names := parseLines(decodeWslOutput(running))
+	if containsFold(names, state.Distro) {
 		state.State = "running"
+	}
+	// Match installed names: the output may be a localized "none running" text.
+	for _, d := range distros {
+		if d.Name != state.Distro && containsFold(names, d.Name) {
+			state.OthersRunning = true
+		}
 	}
 	return state, nil
 }
 
+var versionPattern = regexp.MustCompile(`\d+(\.\d+){2,}`)
+
+// Version reads the WSL version without starting WSL. The output is
+// localized, so only the number on the first line is used.
+func (s Scanner) Version(ctx context.Context) (string, error) {
+	out, err := s.runner().Output(ctx, "--version")
+	if err != nil {
+		return "", err
+	}
+	lines := parseLines(decodeWslOutput(out))
+	if len(lines) == 0 {
+		return "", errors.New("wsl --version printed nothing")
+	}
+	version := versionPattern.FindString(lines[0])
+	if version == "" {
+		return "", fmt.Errorf("unexpected wsl --version output: %q", lines[0])
+	}
+	return version, nil
+}
+
 // probeScript gathers everything from inside the distribution in a single
 // wsl.exe call. wslinfo lives in /usr/bin on current WSL (a link to /init);
-// releases without it predate mirrored networking, so they are NAT.
-const probeScript = `m=$(wslinfo --networking-mode 2>/dev/null || /usr/lib/wsl/wslinfo --networking-mode 2>/dev/null); m=${m:-nat}; echo "@@mode $m"; [ "$m" = nat ] || exit 0; echo @@ip; ip -j -4 address show dev eth0 2>&1 || echo "@@error ip"; echo @@ports; ss -H -l -n -t -u 2>&1 || echo "@@error ss"`
+// releases without it predate mirrored networking, so they are NAT. Only its
+// last word is the mode, in case WSL prints a warning first. Mirrored mode has
+// no eth0 target, and a failing ss there must not hide the mode itself.
+const probeScript = `w=$(wslinfo --networking-mode 2>/dev/null || /usr/lib/wsl/wslinfo --networking-mode 2>/dev/null); m=; for l in $w; do m=$l; done; [ -n "$m" ] || echo @@inferred; m=${m:-nat}; echo "@@mode $m"; echo "@@uptime $(cat /proc/uptime 2>/dev/null)"; if [ "$m" = mirrored ]; then echo @@ports; ss -H -l -n -t -u -e 2>&1 || echo @@ports-failed; exit 0; fi; [ "$m" = nat ] || exit 0; echo @@ip; ip -j -4 address show dev eth0 2>&1 || echo "@@error ip"; echo @@ports; ss -H -l -n -t -u 2>&1 || echo "@@error ss"`
+
+var networkModes = []string{"nat", "mirrored", "none", "bridged", "virtioproxy", "consomme"}
+
+// KnownNetworkMode reports whether WSL recognizes mode, in any letter case.
+func KnownNetworkMode(mode string) bool { return containsFold(networkModes, mode) }
 
 func (s Scanner) Scan(ctx context.Context, distro string) (Snapshot, error) {
 	state, err := s.State(ctx, distro)
@@ -154,7 +202,22 @@ func (s Scanner) Scan(ctx context.Context, distro string) (Snapshot, error) {
 	if err != nil {
 		return state, err
 	}
-	state.NetworkMode = strings.ToLower(strings.TrimSpace(sections["mode"]))
+	if mode := strings.ToLower(strings.TrimSpace(sections["mode"])); KnownNetworkMode(mode) {
+		state.NetworkMode = mode
+	}
+	_, state.ModeInferred = sections["inferred"]
+	state.StartedAt = bootTime(sections["uptime"], time.Now())
+	if state.NetworkMode == "mirrored" {
+		state.Listeners, err = mirroredListeners(sections)
+		if err != nil {
+			state.ListenersError = err.Error()
+		}
+		readHost := s.Host
+		if readHost == nil {
+			readHost = ReadHost
+		}
+		state.Host = readHost()
+	}
 	if state.NetworkMode != "nat" {
 		now := time.Now()
 		state.LastScan = &now
@@ -171,6 +234,31 @@ func (s Scanner) Scan(ctx context.Context, distro string) (Snapshot, error) {
 	now := time.Now()
 	state.LastScan = &now
 	return state, nil
+}
+
+// bootTime derives the WSL start time from /proc/uptime, nil if unreadable.
+func bootTime(uptime string, now time.Time) *time.Time {
+	fields := strings.Fields(uptime)
+	if len(fields) == 0 {
+		return nil
+	}
+	seconds, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil || !(seconds >= 0 && seconds < 1e9) {
+		return nil
+	}
+	at := now.Add(-time.Duration(seconds * float64(time.Second)))
+	return &at
+}
+
+func mirroredListeners(sections map[string]string) ([]Listener, error) {
+	out, ok := sections["ports"]
+	if !ok {
+		return nil, errors.New("the WSL probe returned no port list")
+	}
+	if _, failed := sections["ports-failed"]; failed {
+		return nil, fmt.Errorf("WSL ss command failed: %s", strings.TrimSpace(out))
+	}
+	return ParseListeners(out)
 }
 
 // parseProbe splits probeScript output into its "@@name" sections.
@@ -218,11 +306,18 @@ func parseAddress(data []byte) (string, error) {
 	return "", errors.New("no global IPv4 address on WSL eth0")
 }
 
-// ParseLinuxPorts returns listeners reachable through the WSL NAT address:
-// wildcard binds plus binds on any of the given addresses.
-func ParseLinuxPorts(out string, addresses ...string) ([]Port, error) {
-	ports := make([]Port, 0)
-	seen := map[string]bool{}
+// Listener is one ss row. Address is as printed, without brackets or zone.
+type Listener struct {
+	Protocol string
+	Address  string
+	Zone     string // the interface after "%", if any
+	Port     int64
+	V6Only   string // "0", "1", or "" when ss does not say
+}
+
+// ParseListeners reads `ss -H -l -n -t -u`, with or without -e.
+func ParseListeners(out string) ([]Listener, error) {
+	var listeners []Listener
 	for _, line := range parseLines(out) {
 		f := strings.Fields(line)
 		if len(f) < 5 {
@@ -237,20 +332,46 @@ func ParseLinuxPorts(out string, addresses ...string) ([]Port, error) {
 		if colon < 0 {
 			return nil, fmt.Errorf("invalid ss endpoint %q", endpoint)
 		}
-		host := strings.Trim(endpoint[:colon], "[]")
 		port, err := strconv.ParseInt(endpoint[colon+1:], 10, 64)
 		if err != nil || port <= 0 || port > 65535 {
 			return nil, fmt.Errorf("invalid ss port %q", endpoint)
 		}
-		if host != "*" && host != "0.0.0.0" && host != "::" && !containsFold(addresses, host) {
+		// Both [fe80::1]%eth0 and [fe80::1%eth0] occur.
+		host, zone, _ := strings.Cut(endpoint[:colon], "%")
+		l := Listener{Protocol: protocol, Address: strings.Trim(host, "[]"), Zone: strings.Trim(zone, "[]"), Port: port}
+		for _, field := range f[5:] {
+			if value, ok := strings.CutPrefix(field, "v6only:"); ok {
+				l.V6Only = value
+			}
+		}
+		listeners = append(listeners, l)
+	}
+	return listeners, nil
+}
+
+// ParseLinuxPorts returns listeners reachable through the WSL NAT address:
+// wildcard binds plus binds on any of the given addresses.
+func ParseLinuxPorts(out string, addresses ...string) ([]Port, error) {
+	listeners, err := ParseListeners(out)
+	if err != nil {
+		return nil, err
+	}
+	ports := make([]Port, 0)
+	seen := map[string]bool{}
+	for _, l := range listeners {
+		// Sockets bound to one interface are not forwarded.
+		if l.Zone != "" {
 			continue
 		}
-		key := protocol + ":" + strconv.FormatInt(port, 10)
+		if l.Address != "*" && l.Address != "0.0.0.0" && l.Address != "::" && !containsFold(addresses, l.Address) {
+			continue
+		}
+		key := l.Protocol + ":" + strconv.FormatInt(l.Port, 10)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		ports = append(ports, Port{Type: protocol, Port: port, ProxyPort: port})
+		ports = append(ports, Port{Type: l.Protocol, Port: l.Port, ProxyPort: l.Port})
 	}
 	sort.Slice(ports, func(i, j int) bool {
 		if ports[i].Type != ports[j].Type {

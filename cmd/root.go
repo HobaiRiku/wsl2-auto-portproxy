@@ -21,7 +21,9 @@ import (
 	"time"
 
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/app"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/netmode"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/paths"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/reachability"
 	buildinfo "github.com/HobaiRiku/wsl2-auto-portproxy/internal/version"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/windowsservice"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/config"
@@ -172,18 +174,27 @@ func Execute(version string) error {
 		for _, p := range state.Ports {
 			ports = append(ports, fmt.Sprintf("%s/%d", p.Type, p.Port))
 		}
+		network := new(netmode.Checker).Check(state)
 		ipv6 := "available"
 		if err := proxy.CheckIPv6(); err != nil {
 			ipv6 = "unavailable: " + err.Error()
 		}
+		var mirrored *reachability.Report
+		if state.State == "running" && state.NetworkMode == "mirrored" {
+			report := reachability.Check(state, nil)
+			mirrored = &report
+		}
 		body, err := json.Marshal(struct {
-			Account string           `json:"account"`
-			SID     string           `json:"sid"`
-			Distros []service.Distro `json:"distros"`
-			WSL     service.Snapshot `json:"wsl"`
-			Ports   []string         `json:"ports"`
-			IPv6    string           `json:"windowsIPv6"`
-		}{current.Username, current.Uid, distros, state, ports, ipv6})
+			Account  string               `json:"account"`
+			SID      string               `json:"sid"`
+			Distros  []service.Distro     `json:"distros"`
+			WSL      service.Snapshot     `json:"wsl"`
+			Ports    []string             `json:"ports"`
+			IPv6     string               `json:"windowsIPv6"`
+			Network  netmode.Report       `json:"network"`
+			Notes    []string             `json:"networkNotes"`
+			Mirrored *reachability.Report `json:"mirrored,omitempty"`
+		}{current.Username, current.Uid, distros, state, ports, ipv6, network, network.Notes(), mirrored})
 		if err != nil {
 			return err
 		}
@@ -191,6 +202,23 @@ func Execute(version string) error {
 	}}
 	doctor.Flags().StringVar(&doctorDistro, "distro", "", "WSL distribution to check (default: the WSL default distribution)")
 	root.AddCommand(doctor)
+	var networkDistro string
+	networkCmd := &cobra.Command{Use: "network", Short: "Check the WSL network mode"}
+	networkStatus := &cobra.Command{Use: "status", Short: "Compare the network mode in use with .wslconfig, without starting WSL", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		state, err := service.Scanner{}.Scan(ctx, networkDistro)
+		if err != nil {
+			state.Error = err.Error()
+		}
+		for _, line := range new(netmode.Checker).Check(state).Lines() {
+			fmt.Fprintln(cmd.OutOrStdout(), line)
+		}
+		return nil
+	}}
+	networkStatus.Flags().StringVar(&networkDistro, "distro", "", "WSL distribution to check (default: the WSL default distribution)")
+	networkCmd.AddCommand(networkStatus)
+	root.AddCommand(networkCmd)
 	var account, ownerSID, importConfig string
 	var asService bool
 	install := &cobra.Command{Use: "install", Short: "Run wslpp in the background from boot as the WSL owner account", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {

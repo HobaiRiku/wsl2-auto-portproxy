@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/reachability"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/registry"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/config"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/proxy"
@@ -47,6 +48,8 @@ type Status struct {
 	Discovered  []Discovered     `json:"discovered"`
 	Proxies     []ProxyStatus    `json:"proxies"`
 	ConfigError string           `json:"configError,omitempty"`
+	// Mirrored lists the WSL ports in mirrored mode, where nothing is proxied.
+	Mirrored *reachability.Report `json:"mirrored,omitempty"`
 }
 
 // Discovered explains what the planner did with one WSL port, so "why is this
@@ -76,6 +79,7 @@ type Controller struct {
 	problem        string
 	managementPort int
 	discovered     []Discovered
+	mirrored       *reachability.Report
 }
 
 func New(r *registry.Registry, s Scanner, logger *slog.Logger, managementPort int) *Controller {
@@ -218,6 +222,15 @@ func Explain(c config.Config, s service.Snapshot) []Discovered {
 	})
 	return out
 }
+func mappedPorts(c config.Config) []reachability.Mapped {
+	var out []reachability.Mapped
+	for protocol, mappings := range map[string][]config.PortProxy{"tcp": c.Predefined.Tcp, "udp": c.Predefined.Udp} {
+		for _, m := range mappings {
+			out = append(out, reachability.Mapped{Protocol: protocol, Port: m.Remote})
+		}
+	}
+	return out
+}
 func (c *Controller) Run(ctx context.Context) {
 	defer c.Stop()
 	// Each scan spawns wsl.exe three times; config edits wake the loop early.
@@ -245,6 +258,7 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 	doc, ready, problem := c.registry.Snapshot()
 	c.problem = problem
 	c.discovered = nil
+	c.mirrored = nil
 	if scanErr != nil {
 		if c.observed.Error != scanErr.Error() {
 			c.logger.Warn("WSL discovery failed", "error", scanErr)
@@ -264,6 +278,11 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 		c.observed.Error = ""
 		c.last = s
 		c.lastOK = now
+	}
+	// Only from a fresh scan: a failed one says nothing about the ports.
+	if scanErr == nil && s.State == "running" && s.NetworkMode == "mirrored" {
+		report := reachability.Check(s, mappedPorts(doc.Config))
+		c.mirrored = &report
 	}
 	if ready && s.State == "running" && s.NetworkMode == "nat" {
 		c.discovered = Explain(doc.Config, s)
@@ -348,7 +367,7 @@ func (c *Controller) Stop() { c.mu.Lock(); defer c.mu.Unlock(); c.stopLocked() }
 func (c *Controller) Status() Status {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := Status{WSL: c.observed, Discovered: append([]Discovered{}, c.discovered...), Proxies: make([]ProxyStatus, 0, len(c.resources)), ConfigError: c.problem}
+	out := Status{WSL: c.observed, Discovered: append([]Discovered{}, c.discovered...), Proxies: make([]ProxyStatus, 0, len(c.resources)), ConfigError: c.problem, Mirrored: c.mirrored}
 	for id, entry := range c.resources {
 		state := "blocked"
 		stats := proxy.Stats{Error: entry.err}

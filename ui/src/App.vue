@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, ref, watchEffect } from 'vue'
 import { NAlert, NButton, NCard, NConfigProvider, NSelect, NSpin, NTag, NTooltip } from 'naive-ui'
 import ConfigEditor from './ConfigEditor.vue'
+import MirroredPorts from './MirroredPorts.vue'
+import NetworkCard from './NetworkCard.vue'
 import { naiveLocales, useI18n, type LocaleSetting } from './i18n'
 import { useService } from './store'
 
@@ -56,15 +58,21 @@ const scanState = computed<'running' | 'error' | 'stopped'>(() => {
 let timer: ReturnType<typeof setInterval>
 let clock: ReturnType<typeof setInterval>
 
+// The network check may take seconds; it must not hold up the status poll.
+function refresh() {
+  if (tab.value === 'overview') void service.loadNetwork()
+  return service.refresh()
+}
 async function selectTab(id: string) {
   tab.value = id
+  if (id === 'overview') void service.loadNetwork()
   if (id === 'logs') {
     try { await service.loadLogs(); editorError.value = '' } catch (err) { editorError.value = String(err) }
   }
 }
 onMounted(async () => {
-  await service.refresh()
-  timer = setInterval(() => { void service.refresh() }, 3000)
+  await refresh()
+  timer = setInterval(() => { void refresh() }, 3000)
   clock = setInterval(() => { now.value = Date.now() }, 1000)
 })
 onUnmounted(() => { clearInterval(timer); clearInterval(clock) })
@@ -79,7 +87,7 @@ onUnmounted(() => { clearInterval(timer); clearInterval(clock) })
           <span class="scan-status" :title="t('app.lastScan', { time: lastScan })"><NSpin v-if="scanState === 'running'" :size="14" /><span v-else :class="['scan-flag', scanState]">{{ scanState === 'error' ? t('app.scanError') : t('app.scanStopped') }}</span>{{ t('app.scan', { time: lastScan }) }}</span>
           <NTag :type="service.error ? 'warning' : 'success'" :bordered="false">{{ service.error ? t('app.disconnected') : t('app.connected') }}</NTag>
           <NSelect :value="setting" :options="localeOptions" size="small" class="locale" :aria-label="t('app.language')" @update:value="(v: LocaleSetting) => setLocale(v)" />
-          <NButton :loading="service.busy" @click="service.refresh">{{ t('app.refresh') }}</NButton>
+          <NButton :loading="service.busy" @click="refresh">{{ t('app.refresh') }}</NButton>
         </div>
       </header>
       <nav :aria-label="t('app.nav')"><button v-for="item in tabs" :key="item.id" :class="{ active: tab === item.id }" @click="selectTab(item.id)">{{ item.label }}</button></nav>
@@ -95,7 +103,9 @@ onUnmounted(() => { clearInterval(timer); clearInterval(clock) })
             <NCard :title="t('overview.network')"><strong class="value">{{ service.status?.wsl.networkMode || '—' }}</strong><p>{{ service.status?.wsl.ip || t('overview.noTarget') }}</p></NCard>
             <NCard :title="t('overview.listening')"><strong class="value">{{ countPorts('active') }}</strong><p>{{ t('overview.blockedCount', { n: countPorts('blocked') }) }}</p></NCard>
           </div>
-          <NCard>
+          <NetworkCard class="network-card" />
+          <MirroredPorts v-if="service.status?.wsl.networkMode === 'mirrored'" />
+          <NCard v-else>
             <template #header>{{ t('overview.discovered') }} <NTooltip><template #trigger><span class="hint">?</span></template>{{ t('overview.discoveredHint') }}</NTooltip></template>
             <div class="table-wrap"><table><thead><tr><th>{{ t('overview.protocol') }}</th><th>{{ t('overview.wslPort') }}</th><th>{{ t('overview.decision') }}</th><th>{{ t('overview.windowsPort') }}</th></tr></thead><tbody>
               <tr v-for="item in discovered" :key="item.protocol + item.port + item.decision + (item.local || []).join()"><td>{{ item.protocol.toUpperCase() }}</td><td>{{ item.port }}</td><td><NTag :type="decisionTypes[item.decision] || 'default'" size="small" :bordered="false">{{ t(`decision.${item.decision}`) }}</NTag></td><td>{{ item.local?.join(', ') || '—' }}</td></tr>

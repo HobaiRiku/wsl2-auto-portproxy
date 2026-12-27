@@ -18,6 +18,34 @@ export interface Discovered {
   decision: 'forwarded' | 'partial' | 'blocked' | 'ignored' | 'udp-disabled' | 'not-predefined' | 'conflict' | 'not-listening'
   local?: number[]
 }
+export interface MirroredPort {
+  protocol: 'tcp' | 'udp'
+  port: number
+  addresses: { address: string; scope: string; family: string }[]
+  verdict: string
+  reasons: string[]
+  owners: { pid: number; process?: string; addresses: string[]; confirmed: boolean }[]
+}
+export interface MirroredReport {
+  ports: MirroredPort[]
+  portsError?: string
+  windowsListenersError?: string
+  windowsAddressesError?: string
+}
+export interface VersionValue { value?: string; error?: string }
+export interface NetworkReport {
+  wslState: string
+  distro: string
+  othersRunning: boolean
+  effective: string
+  inferred: boolean
+  configured: { state: 'set' | 'unset' | 'missing' | 'ambiguous' | 'unreadable'; mode?: string; path?: string; issues: { code: string; lines: number[] }[]; error?: string }
+  startedAt?: string
+  windows: VersionValue
+  wsl: VersionValue
+  status: 'match' | 'mismatch' | 'not-running' | 'unknown'
+  reason?: string
+}
 export interface Status {
   version: string
   startedAt: string
@@ -25,6 +53,8 @@ export interface Status {
   wsl: { state: string; distro: string; ip: string; networkMode: string; lastScan?: string; error?: string }
   discovered: Discovered[]
   proxies: ProxyStatus[]
+  // Only present in mirrored mode after a successful scan.
+  mirrored?: MirroredReport
 }
 export interface ConfigDocument {
   revision: string
@@ -55,5 +85,6 @@ export const api = {
     method: 'PUT', body: `{"revision":${JSON.stringify(revision)},"config":${configJSON}}`
   }),
   logs: () => request<LogEntry[]>('/logs'),
+  network: () => request<NetworkReport>('/network'),
   distros: () => request<Distro[]>('/distros')
 }

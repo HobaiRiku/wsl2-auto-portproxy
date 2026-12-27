@@ -22,7 +22,7 @@ const zh = {
     unreachable: '暂时无法连接服务',
     configNotApplied: '配置未应用',
     mirroredTitle: '已识别 mirrored 网络',
-    mirroredBody: '此版本暂停代理；请使用 WSL 原生网络连接。',
+    mirroredBody: '此版本在 mirrored 模式下不转发端口，端口映射和访问限制都不生效。其他设备能否访问 WSL 端口还取决于防火墙，wslpp 尚未检查防火墙。',
     requestFailed: '请求失败 ({status})',
     connectFailed: '服务连接失败'
   },
@@ -57,6 +57,98 @@ const zh = {
     emptyStopped: 'WSL 未运行，启动后自动扫描。',
     emptyMode: '当前网络模式为 {mode}，不扫描转发端口。',
     emptyNone: 'WSL 中暂无对外监听的端口。只监听 127.0.0.1 的服务无法从 Windows 转发，需改为监听 0.0.0.0。'
+  },
+  network: {
+    title: '网络模式检查',
+    effective: '实际模式',
+    configured: '配置的模式',
+    started: 'WSL 启动时间',
+    windows: 'Windows 版本',
+    wsl: 'WSL 版本',
+    loading: '正在检查…',
+    unavailable: '无法读取网络模式：{error}',
+    unknown: '未知',
+    unreadable: '无法读取',
+    notRunning: '未运行',
+    inferred: '{mode}（推断）',
+    inferredHint: 'WSL 中没有 wslinfo 命令，按 NAT 处理。',
+    unset: '未设置，使用默认值',
+    missing: '未设置，使用默认值（没有 .wslconfig）',
+    ambiguous: '无法确定',
+    status: {
+      match: '实际模式与配置一致。',
+      mismatch: '实际模式与配置不一致。',
+      'not-running': 'WSL 未运行；下次启动将使用配置的模式。',
+      'others-running': '此发行版未运行，但还有其他发行版在运行。执行 wsl --shutdown 之前，WSL 会保持当前模式。',
+      unknown: '有信息无法读取，不能判断实际模式与配置是否一致。'
+    },
+    reason: {
+      'restart-needed': '.wslconfig 在 WSL 启动后修改过，改动可能尚未生效。请先保存 WSL 中的工作，再执行 wsl --shutdown。',
+      'config-issue': '可能是 .wslconfig 中的上述问题造成的。',
+      'windows-version': '可能是 Windows 版本过低：mirrored 需要 Windows 11 22H2（内部版本 22621）或更高。',
+      'wsl-version': '可能是 WSL 版本过低：建议使用 2.0.9 或更高版本，可执行 wsl --update 更新。',
+      'ipv6-disabled': '注册表停用了 IPv6（DisabledComponents = 0xFF），可能使 WSL 无法启用 mirrored。',
+      'network-failed': 'WSL 网络初始化可能失败。请从终端启动 WSL，查看提示。',
+      other: '可能是企业策略或系统不支持。请从终端启动 WSL，查看提示。'
+    },
+    issue: {
+      duplicate: '.wslconfig 第 {lines} 行：重复设置了 networkingMode，预计以第一个为准。',
+      misplaced: '.wslconfig 第 {lines} 行：networkingMode 不在 [wsl2] 段内，可能不起作用。',
+      'old-section': '.wslconfig 第 {lines} 行：networkingMode 位于旧的 [experimental] 段，建议移到 [wsl2]。',
+      unrecognized: '.wslconfig 第 {lines} 行：无法识别这个模式，WSL 会按 NAT 处理。',
+      continuation: '.wslconfig 第 {lines} 行：行尾的反斜杠把相邻两行连在一起，无法确定设置。'
+    }
+  },
+  mirrored: {
+    title: 'WSL 端口（mirrored）',
+    hint: 'WSL 中所有正在监听的端口，以及目前能发现的问题。wslpp 不检查防火墙，也没有从其他设备实测，因此“未发现问题”不代表其他设备能访问。',
+    address: 'WSL 监听地址',
+    verdict: '检查结果',
+    details: '说明',
+    empty: 'WSL 中暂无正在监听的端口。',
+    noScan: '还没有成功的扫描结果。',
+    portsUnreadable: '无法读取 WSL 端口列表：{error}',
+    listenersUnreadable: '无法读取 Windows 端口占用情况，不能判断是否冲突：{error}',
+    addressesUnreadable: '无法读取 Windows 网卡地址：{error}',
+    owner: 'Windows 监听记录：{process}（PID {pid}），{addresses}',
+    unknownProcess: '未知进程',
+    loopbackTip: '在本机用局域网 IP 访问 WSL 需要在 .wslconfig 中开启 hostAddressLoopback；未开启时访问失败，不代表其他设备也不能访问。',
+    scope: {
+      wildcard: '所有地址',
+      loopback: '仅本机回环',
+      windows: 'Windows 网卡地址',
+      internal: '仅 WSL 内部',
+      interface: '绑定到单个网络接口',
+      unknown: '范围未知'
+    },
+    family: {
+      ipv4: 'IPv4',
+      ipv6: '仅 IPv6',
+      dual: 'IPv4 + IPv6',
+      unknown: '是否含 IPv4 未知'
+    },
+    verdictText: {
+      reserved: '不可达：保留端口',
+      'loopback-only': '不可达：只监听回环',
+      'internal-only': '不可达：仅 WSL 内部地址',
+      conflict: '与 Windows 端口冲突',
+      unknown: '未知',
+      'firewall-not-checked': '未发现问题，防火墙未检查',
+      'not-listening': '已配置映射，但 WSL 中没有监听'
+    },
+    reason: {
+      reserved: '这个端口的入站流量由 Windows 保留，不会转给 WSL。请换一个端口。',
+      'loopback-only': '服务只监听回环地址。让它监听 0.0.0.0，其他设备才可能访问。',
+      'internal-only': '服务只监听 WSL 内部的地址。让它监听 0.0.0.0，其他设备才可能访问。',
+      conflict: 'Windows 程序也占用了这个端口。请改用其他端口，或检查 .wslconfig 中的 ignoredPorts。',
+      'owner-unknown': 'Windows 一侧也有这个端口的记录，但无法分清是 WSL 自己还是其他程序。',
+      'listeners-unreadable': 'Windows 端口占用情况无法完整读取，不能排除冲突。',
+      'addresses-unreadable': '无法判断监听地址是否属于 Windows 网卡。',
+      'interface-bound': '服务只绑定到 WSL 的一个网络接口，无法判断其他设备能否访问。',
+      'limited-address': '服务只在所列的 Windows 网卡地址上监听。',
+      'ipv6-only': '服务只接收 IPv6 连接。',
+      'firewall-not-checked': '防火墙仍可能阻止其他设备访问。'
+    }
   },
   ports: {
     title: '端口转发',
@@ -156,7 +248,7 @@ const en: Messages = {
     unreachable: 'Cannot reach the service',
     configNotApplied: 'Config not applied',
     mirroredTitle: 'Mirrored networking detected',
-    mirroredBody: 'Proxying is paused in this version; use WSL native networking instead.',
+    mirroredBody: 'This version does not forward ports in mirrored mode, so mappings and access restrictions have no effect. Whether other devices can reach a WSL port also depends on the firewall, which wslpp has not checked.',
     requestFailed: 'Request failed ({status})',
     connectFailed: 'Cannot connect to the service'
   },
@@ -191,6 +283,98 @@ const en: Messages = {
     emptyStopped: 'WSL is not running; scanning resumes when it starts.',
     emptyMode: 'Network mode is {mode}; ports are not scanned for forwarding.',
     emptyNone: 'Nothing in WSL is listening externally. Services bound to 127.0.0.1 cannot be forwarded from Windows; bind them to 0.0.0.0.'
+  },
+  network: {
+    title: 'Network mode check',
+    effective: 'Mode in use',
+    configured: 'Configured mode',
+    started: 'WSL started',
+    windows: 'Windows version',
+    wsl: 'WSL version',
+    loading: 'Checking…',
+    unavailable: 'Cannot read the network mode: {error}',
+    unknown: 'Unknown',
+    unreadable: 'Cannot read',
+    notRunning: 'Not running',
+    inferred: '{mode} (inferred)',
+    inferredHint: 'WSL has no wslinfo command, so NAT is assumed.',
+    unset: 'Not set, using the default',
+    missing: 'Not set, using the default (no .wslconfig)',
+    ambiguous: 'Unclear',
+    status: {
+      match: 'The mode in use matches the configuration.',
+      mismatch: 'The mode in use differs from the configuration.',
+      'not-running': 'WSL is not running; the configured mode applies the next time it starts.',
+      'others-running': 'This distribution is not running, but another one is. WSL keeps its current mode until you run wsl --shutdown.',
+      unknown: 'Something could not be read, so the mode in use cannot be compared with the configuration.'
+    },
+    reason: {
+      'restart-needed': '.wslconfig changed after WSL started, so the change may not have taken effect yet. Save your work in WSL, then run wsl --shutdown.',
+      'config-issue': 'The .wslconfig problem above may be the cause.',
+      'windows-version': 'Windows may be too old: mirrored mode needs Windows 11 22H2 (build 22621) or later.',
+      'wsl-version': 'WSL may be too old: 2.0.9 or later is recommended. Run wsl --update.',
+      'ipv6-disabled': 'IPv6 is disabled in the registry (DisabledComponents = 0xFF), which may keep WSL from using mirrored mode.',
+      'network-failed': 'WSL networking may have failed to start. Open WSL in a terminal and look for a warning.',
+      other: 'A company policy or an unsupported system may be the cause. Open WSL in a terminal and look for a warning.'
+    },
+    issue: {
+      duplicate: '.wslconfig line {lines}: networkingMode is set more than once; the first is expected to apply.',
+      misplaced: '.wslconfig line {lines}: networkingMode is outside [wsl2] and may have no effect.',
+      'old-section': '.wslconfig line {lines}: networkingMode is in the older [experimental] section; prefer [wsl2].',
+      unrecognized: '.wslconfig line {lines}: this mode is not recognized, so WSL uses NAT.',
+      continuation: '.wslconfig line {lines}: a trailing backslash joins two lines, so the setting is unclear.'
+    }
+  },
+  mirrored: {
+    title: 'WSL ports (mirrored)',
+    hint: 'Every port listening in WSL and the problems found so far. wslpp does not check firewalls or test from another device, so “No problem found” does not mean other devices can connect.',
+    address: 'WSL listen address',
+    verdict: 'Result',
+    details: 'Details',
+    empty: 'Nothing is listening in WSL.',
+    noScan: 'No successful scan yet.',
+    portsUnreadable: 'Cannot read the WSL port list: {error}',
+    listenersUnreadable: 'Cannot read which ports Windows uses, so conflicts cannot be ruled out: {error}',
+    addressesUnreadable: 'Cannot read the Windows adapter addresses: {error}',
+    owner: 'Listed on Windows: {process} (PID {pid}), {addresses}',
+    unknownProcess: 'unknown process',
+    loopbackTip: 'Reaching WSL from this PC through its own LAN IP needs hostAddressLoopback in .wslconfig. Without it that test fails, which says nothing about other devices.',
+    scope: {
+      wildcard: 'all addresses',
+      loopback: 'loopback only',
+      windows: 'Windows adapter address',
+      internal: 'inside WSL only',
+      interface: 'one network interface',
+      unknown: 'scope unknown'
+    },
+    family: {
+      ipv4: 'IPv4',
+      ipv6: 'IPv6 only',
+      dual: 'IPv4 + IPv6',
+      unknown: 'IPv4 support unknown'
+    },
+    verdictText: {
+      reserved: 'Unreachable: reserved port',
+      'loopback-only': 'Unreachable: loopback only',
+      'internal-only': 'Unreachable: WSL-internal address',
+      conflict: 'Conflicts with a Windows port',
+      unknown: 'Unknown',
+      'firewall-not-checked': 'No problem found, firewall not checked',
+      'not-listening': 'Mapped, but nothing listens in WSL'
+    },
+    reason: {
+      reserved: 'Windows keeps inbound traffic on this port and never passes it to WSL. Use another port.',
+      'loopback-only': 'The service only listens on loopback. Bind it to 0.0.0.0 so that other devices have a chance to connect.',
+      'internal-only': 'The service only listens on an address inside WSL. Bind it to 0.0.0.0 so that other devices have a chance to connect.',
+      conflict: 'A Windows program uses this port too. Use another port, or check ignoredPorts in .wslconfig.',
+      'owner-unknown': 'Windows also lists this port, but it is unclear whether that is WSL itself or another program.',
+      'listeners-unreadable': 'The Windows port list could not be read in full, so a conflict cannot be ruled out.',
+      'addresses-unreadable': 'It is unclear whether the listen address belongs to a Windows adapter.',
+      'interface-bound': 'The service is bound to one WSL network interface, so it is unclear whether other devices can connect.',
+      'limited-address': 'The service only listens on the Windows adapter addresses shown.',
+      'ipv6-only': 'The service only accepts IPv6 connections.',
+      'firewall-not-checked': 'A firewall may still block other devices.'
+    }
   },
   ports: {
     title: 'Port forwarding',
@@ -289,7 +473,7 @@ const ja: Messages = {
     unreachable: 'サービスに接続できません',
     configNotApplied: '設定が適用されていません',
     mirroredTitle: 'mirrored ネットワークを検出しました',
-    mirroredBody: 'このバージョンではプロキシを停止しています。WSL のネイティブネットワークを利用してください。',
+    mirroredBody: 'このバージョンは mirrored モードではポートを転送せず、マッピングとアクセス制限は適用されません。他のデバイスから WSL のポートに接続できるかどうかはファイアウォールにも左右されますが、wslpp はまだ確認していません。',
     requestFailed: 'リクエストに失敗しました ({status})',
     connectFailed: 'サービスに接続できません'
   },
@@ -324,6 +508,98 @@ const ja: Messages = {
     emptyStopped: 'WSL は停止中です。起動すると自動でスキャンします。',
     emptyMode: 'ネットワークモードが {mode} のため、転送用のスキャンは行いません。',
     emptyNone: 'WSL で外部向けに待ち受けているポートはありません。127.0.0.1 のみで待ち受けるサービスは Windows から転送できないため、0.0.0.0 で待ち受けてください。'
+  },
+  network: {
+    title: 'ネットワークモードの確認',
+    effective: '実際のモード',
+    configured: '設定されたモード',
+    started: 'WSL の起動時刻',
+    windows: 'Windows のバージョン',
+    wsl: 'WSL のバージョン',
+    loading: '確認中…',
+    unavailable: 'ネットワークモードを読み取れません：{error}',
+    unknown: '不明',
+    unreadable: '読み取れません',
+    notRunning: '停止中',
+    inferred: '{mode}（推定）',
+    inferredHint: 'WSL に wslinfo コマンドがないため、NAT とみなしています。',
+    unset: '未設定（既定値を使用）',
+    missing: '未設定（既定値を使用、.wslconfig なし）',
+    ambiguous: '判断できません',
+    status: {
+      match: '実際のモードは設定と一致しています。',
+      mismatch: '実際のモードが設定と異なります。',
+      'not-running': 'WSL は停止中です。次回の起動時に設定されたモードが使われます。',
+      'others-running': 'このディストリビューションは停止中ですが、別のディストリビューションが実行中です。wsl --shutdown を実行するまで、WSL は現在のモードを維持します。',
+      unknown: '読み取れない情報があるため、実際のモードと設定を比較できません。'
+    },
+    reason: {
+      'restart-needed': '.wslconfig は WSL の起動後に変更されており、まだ反映されていない可能性があります。WSL での作業を保存してから wsl --shutdown を実行してください。',
+      'config-issue': '上記の .wslconfig の問題が原因の可能性があります。',
+      'windows-version': 'Windows のバージョンが古い可能性があります。mirrored には Windows 11 22H2（ビルド 22621）以降が必要です。',
+      'wsl-version': 'WSL のバージョンが古い可能性があります。2.0.9 以降を推奨します。wsl --update で更新できます。',
+      'ipv6-disabled': 'レジストリで IPv6 が無効（DisabledComponents = 0xFF）のため、WSL が mirrored を使用できない可能性があります。',
+      'network-failed': 'WSL のネットワーク初期化に失敗した可能性があります。ターミナルから WSL を起動し、警告を確認してください。',
+      other: '企業ポリシーまたはシステムの非対応が原因の可能性があります。ターミナルから WSL を起動し、警告を確認してください。'
+    },
+    issue: {
+      duplicate: '.wslconfig {lines} 行目：networkingMode が重複しています。最初の設定が使われる見込みです。',
+      misplaced: '.wslconfig {lines} 行目：networkingMode が [wsl2] の外にあり、効果がない可能性があります。',
+      'old-section': '.wslconfig {lines} 行目：networkingMode が旧 [experimental] セクションにあります。[wsl2] への移動を推奨します。',
+      unrecognized: '.wslconfig {lines} 行目：このモードは認識できないため、WSL は NAT を使用します。',
+      continuation: '.wslconfig {lines} 行目：行末のバックスラッシュで 2 行が連結され、設定を判断できません。'
+    }
+  },
+  mirrored: {
+    title: 'WSL のポート（mirrored）',
+    hint: 'WSL で待ち受けているすべてのポートと、現時点で見つかった問題です。wslpp はファイアウォールの確認も他のデバイスからの接続テストも行わないため、「問題未検出」は接続できることを意味しません。',
+    address: 'WSL 待ち受けアドレス',
+    verdict: '確認結果',
+    details: '説明',
+    empty: 'WSL で待ち受けているポートはありません。',
+    noScan: '成功したスキャンがまだありません。',
+    portsUnreadable: 'WSL のポート一覧を読み取れません：{error}',
+    listenersUnreadable: 'Windows のポート使用状況を読み取れないため、競合の有無を判断できません：{error}',
+    addressesUnreadable: 'Windows アダプターのアドレスを読み取れません：{error}',
+    owner: 'Windows の待ち受け記録：{process}（PID {pid}）、{addresses}',
+    unknownProcess: '不明なプロセス',
+    loopbackTip: 'この PC から自身の LAN IP で WSL に接続するには、.wslconfig で hostAddressLoopback を有効にする必要があります。無効のときに失敗しても、他のデバイスから接続できないとは限りません。',
+    scope: {
+      wildcard: 'すべてのアドレス',
+      loopback: 'ループバックのみ',
+      windows: 'Windows アダプターのアドレス',
+      internal: 'WSL 内部のみ',
+      interface: '単一のネットワークインターフェイス',
+      unknown: '範囲不明'
+    },
+    family: {
+      ipv4: 'IPv4',
+      ipv6: 'IPv6 のみ',
+      dual: 'IPv4 + IPv6',
+      unknown: 'IPv4 対応は不明'
+    },
+    verdictText: {
+      reserved: '到達不可：予約ポート',
+      'loopback-only': '到達不可：ループバックのみ',
+      'internal-only': '到達不可：WSL 内部アドレスのみ',
+      conflict: 'Windows のポートと競合',
+      unknown: '不明',
+      'firewall-not-checked': '問題未検出・ファイアウォール未確認',
+      'not-listening': 'マッピング済み・WSL で待ち受けなし'
+    },
+    reason: {
+      reserved: 'このポートへの受信は Windows が予約しており、WSL には渡されません。別のポートを使用してください。',
+      'loopback-only': 'サービスはループバックでのみ待ち受けています。他のデバイスから接続するには、0.0.0.0 で待ち受ける必要があります。',
+      'internal-only': 'サービスは WSL 内部のアドレスでのみ待ち受けています。他のデバイスから接続するには、0.0.0.0 で待ち受ける必要があります。',
+      conflict: 'Windows のプログラムもこのポートを使用しています。別のポートを使うか、.wslconfig の ignoredPorts を確認してください。',
+      'owner-unknown': 'Windows 側にもこのポートの記録がありますが、WSL 自身か別のプログラムかを区別できません。',
+      'listeners-unreadable': 'Windows のポート使用状況をすべて読み取れないため、競合の可能性を否定できません。',
+      'addresses-unreadable': '待ち受けアドレスが Windows アダプターのものか判断できません。',
+      'interface-bound': 'サービスは WSL の 1 つのネットワークインターフェイスに限定されており、他のデバイスから接続できるか判断できません。',
+      'limited-address': 'サービスは表示された Windows アダプターのアドレスでのみ待ち受けています。',
+      'ipv6-only': 'サービスは IPv6 接続のみ受け付けます。',
+      'firewall-not-checked': 'ファイアウォールが他のデバイスからの接続を遮断する可能性があります。'
+    }
   },
   ports: {
     title: 'ポート転送',

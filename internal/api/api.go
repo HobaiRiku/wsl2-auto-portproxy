@@ -13,6 +13,7 @@ import (
 
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/controller"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/logbuffer"
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/netmode"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/registry"
 	"github.com/HobaiRiku/wsl2-auto-portproxy/lib/service"
 )
@@ -28,6 +29,8 @@ type Options struct {
 	Web        http.Handler
 	// Distros lists installed WSL distributions; it must not start WSL.
 	Distros func(context.Context) ([]service.Distro, error)
+	// Network checks the network mode; it must not start WSL.
+	Network func(service.Snapshot) netmode.Report
 }
 
 func reply(w http.ResponseWriter, status int, body any) {
@@ -126,6 +129,13 @@ func New(o Options) http.Handler {
 			distros = []service.Distro{}
 		}
 		reply(w, 200, distros)
+	})
+	mux.HandleFunc("GET /api/network", func(w http.ResponseWriter, r *http.Request) {
+		if o.Network == nil {
+			problem(w, 503, "network check unavailable")
+			return
+		}
+		reply(w, 200, o.Network(o.Controller.Status().WSL))
 	})
 	mux.HandleFunc("GET /api/logs", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, o.Logs.Entries()) })
 	mux.Handle("/", o.Web)
