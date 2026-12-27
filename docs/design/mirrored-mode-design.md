@@ -27,7 +27,7 @@ mirrored 下默认不需要代理：同号端口由局域网直接访问 WSL。w
 - `ParseLinuxPorts` 丢弃只监听 `127.0.0.1` 的端口，也不保留监听地址，无法用于诊断。[代码]
 - `install` 按程序路径加了一条 Windows 防火墙规则，对所有网络配置文件生效。[代码]
 - 管理 API 无登录，只校验 loopback 与 Host/Origin。Origin 为空的请求会放行，因此任意本机程序都能调用。[代码]
-- 后台任务以 `OwnerSID` 对应的账户运行，数据目录由 `--home` 指向 `%ProgramData%\wslpp\data`；wslpp 从未读取过 `.wslconfig`。[代码]
+- 后台任务以 `OwnerSID` 对应的账户在登录后运行，只有普通权限（[ADR 003](adr-003-background-task-rights.md)），数据目录由 `--home` 指向 `%ProgramData%\wslpp\data`；wslpp 从未读取过 `.wslconfig`。[代码]
 
 ## 关键事实与假设
 
@@ -52,8 +52,8 @@ mirrored 下默认不需要代理：同号端口由局域网直接访问 WSL。w
 | 17 | 企业策略可禁止自定义网络模式，也可改变默认模式 | [文档：Intune][intune] |
 | 18 | mirrored 条件不满足时 WSL 回退到 NAT，网络初始化失败时变为 `none` | [实机 13]；参考 WSL 源码，条件含 Windows 版本、内核、`DisabledComponents = 0xFF` |
 | 19 | 同一设置重复出现时以第一个为准；旧位置 `[experimental]` 下的 `networkingMode` 仍有效 | [实机 14]；参考 WSL 源码 |
-| 20 | S4U 任务没有网络访问权，也读不了加密文件 | [文档：LogonType][s4u] |
-| 21 | 读取 Hyper-V 防火墙可能失败，因此结论须允许“未知” | [实机 6] |
+| 20 | 后台任务使用所有者登录后的会话，能读取该账户可读的文件；主目录在断开的网络位置时仍会失败 | [ADR 003](adr-003-background-task-rights.md) |
+| 21 | 读取 Hyper-V 防火墙可能失败，因此结论须允许“未知”。返回的规则为空时也按读不到处理：Windows 有内置规则，空列表可能只是没有权限 | [实机 6] |
 | 22 | WSL 的监听不出现在 Windows 监听表中，因此能分清两边的占用 | [实机 5] |
 | 23 | WSL 停止监听后，Windows 端口通常 1 秒内释放，但测到过一次 38.9 秒 | [实机 3] |
 | 24 | Windows 到 WSL 的回环 UDP，单个报文 1472 字节以内可往返，1473 字节起收不到 | [实机 9] |
@@ -83,7 +83,7 @@ mirrored 下默认不需要代理：同号端口由局域网直接访问 WSL。w
 | 被防火墙阻止 | 没有适用的放行规则，且默认入站为 Block | `wslpp port allow …`，以及等价的 `New-NetFirewallHyperVRule` |
 | 部分来源可达 | 放行规则限制了来源、本机地址或配置文件，或有阻止规则只针对部分来源 | 显示限制内容 |
 | 防火墙已放行 | 规则或默认动作允许 | 提示“未从局域网实测”；只由 `Any` 规则放行时，另外说明这类规则在一台机器（Windows 11 26100、WSL 2.4.11）上确认会放行 WSL 端口 |
-| 未知 | 读取失败、无权限或规则无法解释 | 给出需在管理员 PowerShell 中运行的检查命令 |
+| 未知 | 读取失败、无权限、规则列表为空或规则无法解释 | 给出需在管理员 PowerShell 中运行的检查命令 |
 
 - 规则按 `RulePriority` 从小到大、同级阻止优先判断；未设置时按文档默认值，阻止为 1、放行为 2，因此阻止优先。文档没有说明 0 的含义。真机上 159 条未指定优先级的放行规则都显示 0，据此**推断** 0 表示未设置；如果它其实表示最先判断，按现在的做法只会把端口判得更严。只要有一条可能改变结论的规则无法解释，结论就是“未知”，不能当作“已放行”。
 - 完全忽略内置的受限接口规则：名称以 `MPSSVC_CONSTRAINED_INTERFACE_RULE_` 开头且 `PolicyStoreSourceType` 为 `Hardcoded` 的两条规则（一条放行 `LocalSubnet`，一条阻止其余来源）。它们只对受限接口生效，但属性里看不出这个条件；真机实测同子网设备连不上（Windows 11 26100、WSL 2.4.11）。只是名称相似但来源不是 `Hardcoded` 的规则仍照常计入。
@@ -238,7 +238,7 @@ mirrored 下 wslpp 不在同号端口的数据路径上，**已有的 `allowlist
 ### `.wslconfig` 归属
 
 - 后台任务以 WSL 所属账户运行，因此该账户的主目录就是正确位置 [代码]。Go 的 `os.UserHomeDir` 只读环境变量 `USERPROFILE` [代码：Go]，不够可靠，改用进程令牌的 `GetUserProfileDirectory`。
-- 后台任务能取得正确目录并读到文件 [实机 6]。主目录在网络位置或文件被加密时读不到（事实 20），显示“无法读取”，不能当作“未设置”。
+- 后台任务能取得正确目录并读到文件 [实机 6]。主目录在断开的网络位置时读不到（事实 20），显示“无法读取”，不能当作“未设置”。
 - 后台只读此文件，写入只在 E 的 CLI 中进行。
 
 ## 功能 E：模式切换
@@ -426,7 +426,6 @@ wslpp 的 `config.json` 不新增字段，`schemaVersion` 不变。
 [cfgfile]: https://learn.microsoft.com/en-us/windows/wsl/wsl-config#wslconfig
 [basic]: https://learn.microsoft.com/en-us/windows/wsl/basic-commands#shutdown
 [intune]: https://learn.microsoft.com/en-us/windows/wsl/intune
-[s4u]: https://learn.microsoft.com/en-us/windows/win32/taskschd/taskschedulerschema-logontype-principaltype-element
 [replace]: https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-replacefilew
 [setr]: https://learn.microsoft.com/en-us/powershell/module/netsecurity/set-netfirewallhypervrule
 [new]: https://learn.microsoft.com/en-us/powershell/module/netsecurity/new-netfirewallhypervrule

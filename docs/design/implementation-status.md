@@ -16,7 +16,7 @@
 | CLI/SCM 适配 | run/status/ui/config/doctor、账户/SID 跨 UAC 保留、SCM 生命周期、服务登录权利、固定 exe/数据目录、DACL、升级健康失败回滚 |
 | 构建 | UI 嵌入单个 Windows exe；amd64/arm64 构建与校验文件；Windows/Linux CI 工作流 |
 
-SCM 适配已实现，不代表“未登录时 WSL 一定可运行”已经成立。参考项目的用户服务/自动启动方式没有直接套到 LocalSystem：发行版所属用户是本项目必须单独验证的边界。
+2026-12-27 起，默认的后台方式是所有者登录后以普通权限运行的计划任务，不再要求未登录时运行，见 [ADR 003](adr-003-background-task-rights.md)。参考项目的用户服务/自动启动方式没有直接套到 LocalSystem：发行版所属用户是本项目必须单独验证的边界。
 
 ## 2026-10-09 Windows 实机调整
 
@@ -28,7 +28,7 @@ SCM 适配已实现，不代表“未登录时 WSL 一定可运行”已经成�
 - 实测：TCP（loopback 与局域网 IP）、UDP 回显、API 写配置、跨站 Origin/伪造 Host 拒绝、WSL 端口关闭后代理在一轮扫描内移除并释放 Windows 端口。
 - 构建对齐 ssh-tunnel-service：pnpm + ESLint、`internal/version`、Makefile 目标、GoReleaser 与 tag 发布工作流。
 
-服务模式（SCM 安装、未登录启动）仍未实测。
+服务模式（`install --service`）仍未实测。
 
 ## 当前验证范围
 
@@ -54,8 +54,8 @@ CI 工作流已经加入，但当前没有推送或执行 GitHub Actions；不�
 1. 在 WSL 所属账户执行 `doctor`，核对 SID、默认发行版、NAT 与真实端口；验证旧配置导入和 UDP 默认关闭。
 2. `install` 后核对 SCM Log On 账户、登录权利、延迟自动启动/恢复配置；密码错误应可诊断且不留下无法管理的半安装服务。再次 install 不覆盖现有 exe/配置。
 3. 检查 `%ProgramData%\wslpp` ACL：所属账户被显式授予 exe 读执行及数据写权限，exe 写权限仅授予 Administrators/SYSTEM；其他普通账户不能读取配置（管理 API 无登录，依赖 loopback + Host/Origin 校验）。验证临时替换后的新文件继承正确权限。
-4. 冷启动且完全未登录，通过另一台设备/管理员远程查询 SCM 状态；WSL 停止时服务可运行并等待。按现行策略，服务不会主动启动发行版，不能把 waiting 解释为失败。
-5. 在没有该用户交互登录的条件下，由授权方式启动该账户的 WSL 工作负载，验证 SCM 进程能看到所属发行版并转发 TCP/UDP。若 Session 0/profile 不可用，先修改账户执行架构；不能改为依赖登录会话 helper 规避要求。
+4. 冷启动后登录，wslpp 自动启动；WSL 停止时可运行并等待。注销后停止，锁屏时继续。按现行策略，wslpp 不会主动启动发行版，不能把 waiting 解释为失败。
+5. 确认 wslpp 进程没有管理员权限，能看到所属发行版并转发 TCP/UDP，且不影响其他窗口使用 WSL。从提权窗口运行时，wslpp 拒绝运行 WSL 命令并说明原因。
 6. 检查注销、WSL 停止/重启、默认发行版改变、IP 改变、睡眠/恢复、命令超时；监听资源释放、unknown/stale 与重试行为符合预期。
 7. TCP 验证 SSH 长连接、半关闭后响应、Stop 活跃流量；UDP 验证 DNS/实际目标负载、双客户端、异步回复、空/大报文、TTL、不可达目标与 ICMP。
 8. 分别验证具体监听地址/wildcard、多网卡、localhostForwarding、防火墙、端口排除范围与冲突解除后恢复；检查 UDP 回复的来源地址。
@@ -64,4 +64,4 @@ CI 工作流已经加入，但当前没有推送或执行 GitHub Actions；不�
 11. 改变服务账户密码、撤销登录权利、使用 Microsoft/域账户或域策略，核实可诊断性与修复步骤。
 12. 实机 UI 验证一次性链接、401/会话失效、非法 Origin/Host、配置 revision 冲突、服务停止后禁用提交、重连、PWA 安装及升级缓存。
 
-若要让机器冷启动后连 WSL 工作负载也自动启动，需要另行明确 opt-in 启动策略；当前保留旧工具“不主动唤醒 WSL”的约定。
+若要让登录后连 WSL 工作负载也自动启动，需要另行明确 opt-in 启动策略；当前保留旧工具“不主动唤醒 WSL”的约定。

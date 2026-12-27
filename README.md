@@ -14,7 +14,7 @@ On Windows 11 22H2 or later, try WSL's built-in mirrored networking mode first, 
 - In mirrored mode: shows what the firewall does with each WSL port, allows single ports on request, and forwards port mappings
 - Switches WSL between NAT and mirrored mode, checks the result, and goes back if it fails
 - Web interface (English / 中文 / 日本語)
-- Runs in the background from Windows startup, with no password needed by default
+- Runs in the background while you are signed in to Windows, with no password needed
 
 ## Requirements
 
@@ -41,14 +41,16 @@ Then open the web interface at http://127.0.0.1:47831/, or run `.\wslpp.exe ui` 
 Stop any foreground wslpp with Ctrl+C, then:
 
 ```powershell
-.\wslpp.exe install    # start now and with Windows; asks for UAC, not a password
+.\wslpp.exe install    # start now and at every sign-in; asks for UAC, not a password
 .\wslpp.exe status
 .\wslpp.exe stop       # stays stopped, even after a reboot, until start
 .\wslpp.exe start
 .\wslpp.exe uninstall  # keeps config and logs, removes the firewall rules wslpp added
 ```
 
-`install` creates a scheduled task that runs wslpp under your Windows account, because WSL distributions belong to the user who installed them. **It does not ask for or store your password.** From startup, the task checks every 5 minutes and starts wslpp again if it has exited.
+`install` creates a scheduled task that runs wslpp under your Windows account, because WSL distributions belong to the user who installed them. **It does not ask for or store your password.** The task runs while you are signed in to Windows, also when the screen is locked. Signing out stops it. It checks every 5 minutes and starts wslpp again if it has exited. A console window can appear briefly at sign-in.
+
+The task has standard user rights, and wslpp does not run WSL commands as administrator. If you start wslpp yourself, use a window that is not run as administrator. Accounts for which Windows runs every program as administrator, such as the built-in Administrator, are not supported.
 
 `install` also adds a Windows Firewall rule that lets other devices reach the forwarded ports. The program goes in `%ProgramData%\wslpp\bin`, and its config and logs in `%ProgramData%\wslpp\data`.
 
@@ -56,7 +58,7 @@ Background mode is new in 2.0. Please [report an issue](https://github.com/Hobai
 
 ### Optional: install as a Windows service
 
-Use this only if you specifically want a Windows service instead of a scheduled task. **This is the only mode that needs your password**, because Windows requires it to run a service under your account.
+Use this only if you specifically want a Windows service instead of a scheduled task. It is not available for administrator accounts, because their services always run as administrator. **This is the only mode that needs your password**, because Windows requires it to run a service under your account.
 
 ```powershell
 .\wslpp.exe install --service  # asks for UAC and your Windows password
@@ -95,7 +97,11 @@ Unzip the new version and run this from its folder:
 .\wslpp.exe update
 ```
 
-It replaces the installed program, restarts it, and restores the previous version if the new one does not start properly.
+It replaces the installed program, restarts it, and restores the previous version if the new one does not start properly. Run it while you are signed in to Windows.
+
+Earlier 2.0 versions started before sign-in. The update changes the scheduled task, so wslpp now starts when you sign in. If you installed an earlier version with `--service` under an administrator account, run `uninstall` and then `install` without `--service`.
+
+To go back to an earlier version, run `uninstall` with the new version first, then `install` with the old one. Your config is kept. Do not use the old version's `update`, because it does not know the new scheduled task.
 
 ### Build from source
 
@@ -155,6 +161,8 @@ If an edit makes the config invalid, wslpp keeps using the last valid one. If th
 Every 2 seconds, wslpp checks whether the distribution is running, then reads its IP address and listening ports. It opens the matching ports on Windows and relays traffic to WSL. If another program already uses a Windows port, wslpp shows it as blocked and keeps retrying.
 
 When the distribution is stopped, wslpp closes its ports and waits. It does not start WSL for you, including after a reboot.
+
+If WSL is running but does not answer, wslpp shows the reason and retries less often, so that it does not hold up other programs using WSL. If this lasts, save your work, run `wsl --shutdown`, and start WSL again.
 
 ## Manage ports from the command line
 
@@ -278,7 +286,7 @@ The web interface explains the effects and shows these commands, but cannot run 
 
 For ports that WSL receives itself, `allowlist` has no effect. The web interface and `wslpp port list` show each port listening in WSL and what may keep other devices out: services that only listen on loopback or inside WSL, reserved ports, ports also used by a Windows program, and the Hyper-V firewall.
 
-- **The result comes from the rules on this PC and is not tested from another device.** Routers and third-party firewalls are not checked. If the firewall cannot be read, the port is shown as unknown.
+- **The result comes from the rules on this PC and is not tested from another device.** Routers and third-party firewalls are not checked. If wslpp cannot read the firewall, which may need administrator rights that it does not have, the port is shown as unknown. `port allow`, `port revoke` and `port clean` still work, because they ask for administrator rights.
 - Some rules apply to all virtual machines, usually because Windows Firewall rules are merged into the Hyper-V firewall. wslpp counts them; on one machine (Windows 11 26100, WSL 2.4.11) such a rule was confirmed to open a WSL port.
 - `wslpp port allow` creates rules named like `wslpp-tcp-8080`, and only changes or removes rules that it added.
 
@@ -287,7 +295,7 @@ For ports that WSL receives itself, `allowlist` has no effect. The web interface
 wslpp forwards the mappings in `predefined` that change the number. For example, `"666:22"` lets other devices use port 666 for SSH while port 22 stays closed in the Hyper-V firewall. `allowlist` applies to port 666 as in NAT mode, and no Hyper-V rule is needed. **Mappings left in the config from NAT mode are opened too.** UDP mappings also need `udpEnabled`.
 
 - **The WSL service sees every client as `127.0.0.1`.** A service that trusts this PC, such as a database that needs no password locally, then trusts every device that can reach the mapping. Limit the clients with `allowlist`.
-- `allowlist` only covers the mapped port. If the firewall also lets devices connect to the WSL port directly, they get past it. wslpp shows a warning when it sees this.
+- `allowlist` only covers the mapped port. If the firewall also lets devices connect to the WSL port directly, they get past it. wslpp shows a warning when it sees this, and a note when it cannot tell.
 - A mapping is only open while the service listens on `0.0.0.0` (or on `[::]` including IPv4) in WSL. A service that only listens on `127.0.0.1` is not forwarded, as in NAT mode.
 - A mapping closes when a Windows program uses the WSL port number, so that other devices are not connected to that program. wslpp checks this at every scan and before every TCP connection. For UDP it checks again at most half a second apart while datagrams arrive. In the short gap after a check, traffic could still reach the program.
 - **UDP datagrams larger than 1472 bytes are lost** between Windows and WSL in mirrored mode, and the sender gets no error. wslpp drops such datagrams from clients, counts them and writes this to its log once. Large replies from WSL can be lost without wslpp noticing. This was measured on one machine (Windows 11 26100, WSL 2.4.11).

@@ -4,19 +4,21 @@
 
 执行更新（2026-10-08）：用户已授权实施，要求先创建独立分支、单独提交本计划，再首先搭建 UI 框架和简单页面。实际执行先交付 Vue/TypeScript/PWA 骨架，再推进 A–E 并接入页面；具体 UI 设计和框架更改后续独立进行。以下调研内容保留作为实施基线。 实施进度、已知差异和原生 Windows 验收门槛见 [实施状态](implementation-status.md)，内核决策见 [ADR 001](adr-001-proxy-kernel.md)。
 
+需求变更（2026-12-27）：所有者同意不再要求“用户未登录时也能运行”。wslpp 改为在所有者登录后以普通用户权限运行，见 [ADR 003](adr-003-background-task-rights.md)。下文已同步；其余关于 SCM 服务的内容只适用于可选的 `install --service`。
+
 ## 1. 建议与已确认范围
 
 建议先把行为契约和状态协调做正确，再替换代理内核，最后接入服务安装与 PWA。核心方案以 Go `net` 上的小型 TCP/UDP 内核为当前推荐，GOST 为统一框架验证候选；最终选型以 Windows 上的同一套行为测试决定，不凭功能清单或吞吐宣传决定。
 
 用户已确认：
 
-- 必须作为 Windows SCM 系统服务，在用户未登录时运行。服务注册范围和运行账户是两个概念：系统级注册可以使用拥有 WSL 发行版的 Windows 用户账户。
+- 在后台运行，不需要保持窗口打开。所有者登录 Windows 后启动，注销后停止，使用普通用户权限。（原要求是作为 SCM 系统服务在用户未登录时运行，2026-12-27 取消。）
 - 首版继续围绕默认 WSL2 发行版、NAT 网络；需要识别 mirrored 模式。多发行版同时管理暂不进入首版。
 - 本轮只调查和计划，测试补充、重构、UI 实现留到后续阶段。
 
 保留已有兼容行为：`666:22` 映射、ignore、onlyPredefined、按 Windows 监听端口配置 allowlist、loopback 绕过 allowlist、无效配置编辑保留最后有效配置、WSL 停止后不因轮询将其启动。新配置不能默默扩大旧配置的开放范围。
 
-服务开机启动不等于自动启动 WSL。暂按保留现有“不自动唤醒 WSL”行为设计：服务可先进入 waiting 状态。若需要无人登录时同时启动 WSL，应增加明确的 opt-in 策略，并单独验证启动、关闭及停止后是否重启的语义。
+wslpp 启动不等于自动启动 WSL。保留现有“不自动唤醒 WSL”行为：wslpp 可先进入 waiting 状态。若需要登录后同时启动 WSL，应增加明确的 opt-in 策略，并单独验证启动、关闭及停止后是否重启的语义。
 
 ## 2. 实际检查与测试基线
 
@@ -161,7 +163,7 @@ flowchart TD
 
 推荐先验证单进程方案：SCM 系统级注册，使用持有默认发行版的 Windows 账户运行。安装器负责记录目标 SID、服务账户、固定数据根和默认发行版；显式传递部署身份，不根据“是否管理员”猜 scope 或数据目录。UAC 提升前确定 WSL 所属账户，避免提升后选到了另一个管理员的发行版。
 
-必须在真实 Windows 上验证：冷启动且未登录、Session 0、HKCU/用户 profile、Windows 内置/Store WSL 路径与版本、账户更换、注销、睡眠恢复。WSL 曾有 Session 0 回归报告，这只是版本风险证据，不能据此断言当前所有版本都无法使用。[WSL #9271](https://github.com/microsoft/WSL/issues/9271)
+必须在真实 Windows 上验证：冷启动后登录、HKCU/用户 profile、Windows 内置/Store WSL 路径与版本、账户更换、注销、睡眠恢复；服务模式另外验证 Session 0。WSL 曾有 Session 0 回归报告，这只是版本风险证据，不能据此断言当前所有版本都无法使用。[WSL #9271](https://github.com/microsoft/WSL/issues/9271)
 
 可复用 `kardianos/service` 的 SCM 生命周期，它支持 UserName 与安装 Password 选项。服务账户需要 Log on as a service 权利；是否由库完成授权、profile 加载以及 Windows Hello/Microsoft 账户兼容，均须实测。[库配置](https://github.com/kardianos/service/blob/master/service.go)、[服务账户权利](https://learn.microsoft.com/en-us/windows/win32/ad/granting-logon-as-service-right-on-the-host-computer)
 
@@ -173,7 +175,7 @@ flowchart TD
 - Windows 正在运行的 exe 不应假定可以直接覆盖；升级流程是停止并等待、替换、启动、健康验证，失败可恢复旧二进制。卸载默认保留配置。
 - 配置持久化使用同目录临时文件、flush 和经 Windows 验证的替换方式；Go 明确说明非 Unix 平台的 Rename 不保证原子性，不能直接把参考工程的 Unix 写法标成 Windows 原子写。[Go Rename](https://pkg.go.dev/os#Rename)
 
-若账户型 SCM 无法通过目标 WSL 版本测试，再评估 LocalSystem supervisor + 能在未登录状态运行的用户身份 worker；这会增加凭据、profile、IPC 和生命周期成本。依赖登录会话的 helper 或登录后计划任务不满足已确认需求，不作为默认替代方案。
+默认方案是登录后运行的计划任务，见 [ADR 003](adr-003-background-task-rights.md)。SCM 服务只作为可选方式保留，且不适用于管理员账户。
 
 网络模式：NAT 下通过默认发行版执行 `ip`/`ss` 获取地址和端口，命令显式带 `--distribution` 与 context 超时；优先 `ip -j` 等结构化输出及纯函数解析。默认发行版改变时重新选择并重新协调，缓存有明确失效条件。
 
@@ -212,22 +214,22 @@ PWA 仅缓存带 hash 的静态资源；token/bootstrap/API/日志与动态 HTML
 | 规则与协调 | 666→22 冲突判断、TCP/UDP 共存、ignore/onlyPredefined 优先级、一远端多映射、端口新增/移除、目标 IP 变化、配置更新一次收敛 | 纯规划测试 + fake transport；验证最终资源与状态 |
 | TCP | 双向大数据、EOF 后响应、拨号失败/取消、RST、慢端、Stop 活跃连接、重复 Stop/Start、ACL 热更新、端口冲突恢复 | 本机真实 TCP socket；使用端口 0、deadline 和同步信号 |
 | UDP | 双客户端隔离、零长度/大报文、异步多回复、稳定上游源端口、TTL、配额/队列、ACL/目标更新、Stop、上游不可达 | 本机真实 UDP socket + 可控时钟 |
-| Windows 服务 | 未登录启动、服务账户/发行版可见性、安装幂等/回滚、冷启动、注销、密码变更、停止/升级释放端口、ACL | 原生 Windows + WSL VM 验收 |
+| Windows 后台运行 | 登录启动、注销停止、普通权限、服务账户/发行版可见性、安装幂等/回滚、冷启动、注销、密码变更、停止/升级释放端口、ACL | 原生 Windows + WSL VM 验收 |
 | API/UI | CLI 与 UI 一致、无效配置返回、revision 冲突、blocked 状态、重连、授权、升级后缓存 | API 契约测试 + Vitest/Playwright 核心流程 |
 
 不以覆盖率数字替代行为正确性。旧 bug 先写明确的回归用例，再随最小修复转绿，不合并长期红色测试主线。测试不使用“先拿一个空闲端口、关闭、再绑定”的竞争式方式；不用大量固定 sleep。
 
-普通 Windows CI 可验证 net 内核、API、配置、服务适配的隔离测试；真实 WSL 与未登录场景需要专用 VM/self-hosted 验收环境。每次发布至少通过 Windows amd64 原生测试、race、vet、UI 类型检查与嵌入构建；arm64 发布前增加对应验证。
+普通 Windows CI 可验证 net 内核、API、配置、服务适配的隔离测试；真实 WSL 与登录启动场景需要专用 VM/self-hosted 验收环境。每次发布至少通过 Windows amd64 原生测试、race、vet、UI 类型检查与嵌入构建；arm64 发布前增加对应验证。
 
 ## 8. 建议实施顺序与验收门槛
 
 | 阶段 | 交付与范围 | 进入下一阶段的条件 |
 | --- | --- | --- |
 | A：测试基线与最小修复 | 补配置、解析、映射、TCP 行为回归；抽出必要测试边界；修复已复现缺陷；加入 Windows/Linux CI | 旧兼容语义明确；回归全绿；race/vet 通过 |
-| B：选型与服务可行性验证 | 最小 GOST/标准库比较；Windows 未登录 SCM 用户账户验证；mode 识别 spike；写选型 ADR | 框架选择确定；未登录/WSL 身份实测成立；支持版本范围明确 |
+| B：选型与服务可行性验证 | 最小 GOST/标准库比较；Windows 后台运行账户与权限验证；mode 识别 spike；写选型 ADR | 框架选择确定；后台运行身份能读取 WSL；支持版本范围明确 |
 | C：核心状态重构 | App/Registry/Discovery/Controller/Runtime；迁移全局状态；差异协调；TCP 生命周期 | 一轮收敛、故障状态可解释、退出有界、无关规则不重启 |
 | D：UDP 内核 | session、完整 datagram、ACL、TTL/配额、目标切换和 Windows 错误处理 | 多客户端/长会话/资源回收/Windows UDP 测试通过 |
-| E：SCM 安装与本机 API/CLI | 账户、ACL、固定路径、迁移、安装/升级回滚；CLI 通过 API 管理 | 冷启动未登录验收；重启端口可立即复用；数据与身份正确 |
+| E：SCM 安装与本机 API/CLI | 账户、ACL、固定路径、迁移、安装/升级回滚；CLI 通过 API 管理 | 冷启动后登录即运行；重启端口可立即复用；数据与身份正确 |
 | F：Vue PWA 与发布 | 概览/规则/诊断/设置；授权与缓存；嵌入 exe；发布文档 | 同一操作在 CLI/UI 状态一致；PWA 安装/重连/升级通过 |
 
 B 的服务验证先于完整服务实现和 UI；如果 Session 0/账户问题需要额外 worker，先修正架构及工期，不到发布时才发现。A 完成后可以做独立调查 spike，但生产实现按上述依赖推进。
@@ -238,10 +240,10 @@ B 的服务验证先于完整服务实现和 UI；如果 Session 0/账户问题�
 
 ## 9. 下一轮开始前需要验证的事实
 
-- 目标 Windows/WSL 版本与账户类型，是否能提供用于未登录测试的真实 Windows 环境；当前 Linux 调查环境只能交叉编译。
+- 目标 Windows/WSL 版本与账户类型，是否能提供用于登录启动测试的真实 Windows 环境；当前 Linux 调查环境只能交叉编译。
 - 服务账户型 SCM 在指定 WSL 版本的 Session 0/profile 可见性，以及安全的账户配置方式。
 - 是否明确开启 WSL 自启动；本计划默认保留不会因轮询唤醒 WSL 的行为。
 - UDP 的主要真实负载（DNS、游戏、QUIC 或其他）和合理 session timeout；先提供通用 unicast 语义，不做应用专用假设。
 - GOST 锁定版本的行为、实际依赖/二进制成本，以及上述 Pipe/关闭风险是否能通过公开扩展点解决。
 
-本轮成果是可审阅的调查计划。Windows SCM/WSL 实机验证、候选库 PoC 和新增正式测试尚未完成，不能把 Linux 基线通过解释为已验证未登录运行或 UDP 可用。
+本轮成果是可审阅的调查计划。Windows SCM/WSL 实机验证、候选库 PoC 和新增正式测试尚未完成，不能把 Linux 基线通过解释为已验证后台运行或 UDP 可用。
