@@ -103,3 +103,135 @@ func TestExplainDecisions(t *testing.T) {
 		t.Fatalf("onlyPredefined: %s", got)
 	}
 }
+
+type recordingScanner struct {
+	calls []string
+	state service.Snapshot
+	err   error
+}
+
+func (s *recordingScanner) State(context.Context, string) (service.Snapshot, error) {
+	s.calls = append(s.calls, "state")
+	return s.state, nil
+}
+
+func (s *recordingScanner) Scan(context.Context, string) (service.Snapshot, error) {
+	s.calls = append(s.calls, "normal")
+	return service.Snapshot{}, nil
+}
+func (s *recordingScanner) ScanPatient(context.Context, string) (service.Snapshot, error) {
+	s.calls = append(s.calls, "patient")
+	return s.state, s.err
+}
+func TestScanIsPatientOnlyWhileNothingIsForwarded(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	listener.Close()
+	registry := registry.New(filepath.Join(t.TempDir(), "config.json"))
+	doc, _, _ := registry.Snapshot()
+	raw := []byte(`{"onlyPredefined":true,"listenAddress":"127.0.0.1","predefined":{"tcp":["` + strconv.Itoa(port) + `:22"]}}`)
+	if _, err := registry.Replace(doc.Revision, raw); err != nil {
+		t.Fatal(err)
+	}
+	scanner := &recordingScanner{}
+	c := New(registry, scanner, slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
+	defer c.Stop()
+	now := time.Now()
+	running := service.Snapshot{State: "running", NetworkMode: "nat", IP: "127.0.0.1", Ports: []service.Port{{Type: "tcp", Port: 22}}}
+	c.scan(context.Background(), "", time.Now)
+	c.Reconcile(context.Background(), running, nil, now)
+	c.scan(context.Background(), "", time.Now)
+	// Still forwarding within the grace period, so scans must stay short.
+	c.Reconcile(context.Background(), service.Snapshot{}, errors.New("scan failed"), now.Add(10*time.Second))
+	c.scan(context.Background(), "", time.Now)
+	c.Reconcile(context.Background(), service.Snapshot{}, errors.New("scan failed"), now.Add(16*time.Second))
+	if n := len(c.Status().Proxies); n != 0 {
+		t.Fatalf("%d proxies kept after the grace period", n)
+	}
+	c.scan(context.Background(), "", time.Now)
+	if want := []string{"patient", "normal", "normal", "patient"}; !reflect.DeepEqual(scanner.calls, want) {
+		t.Fatalf("got %v, want %v", scanner.calls, want)
+	}
+}
+
+// backoffTest runs scans at chosen times and reports which kind each was.
+type backoffTest struct {
+	scanner *recordingScanner
+	c       *Controller
+	now     time.Time
+}
+
+func newBackoffTest(t *testing.T) *backoffTest {
+	refused := &service.EntryError{Distro: "Ubuntu", Err: errors.New("refused")}
+	scanner := &recordingScanner{state: service.Snapshot{State: "running", Distro: "Ubuntu", VM: "1"}, err: refused}
+	c := New(registry.New(filepath.Join(t.TempDir(), "config.json")), scanner, slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
+	t.Cleanup(c.Stop)
+	return &backoffTest{scanner: scanner, c: c, now: time.Now()}
+}
+func (b *backoffTest) scan(after time.Duration) (string, error) {
+	b.now = b.now.Add(after)
+	b.scanner.calls = nil
+	snapshot, err := b.c.scan(context.Background(), "", func() time.Time { return b.now })
+	b.c.Reconcile(context.Background(), snapshot, err, b.now)
+	return b.scanner.calls[len(b.scanner.calls)-1], err
+}
+
+func TestEntryFailuresAreSpacedOut(t *testing.T) {
+	b := newBackoffTest(t)
+	if kind, err := b.scan(0); kind != "patient" || err == nil {
+		t.Fatal(kind, err)
+	}
+	for _, seconds := range []int{15, 30, 60, 120, 240, 480, 600, 600} {
+		delay := time.Duration(seconds) * time.Second
+		if kind, err := b.scan(delay - time.Second); kind != "state" || !errors.Is(err, b.scanner.err) {
+			t.Fatalf("before %s: %s %v", delay, kind, err)
+		}
+		if got := b.c.Status().WSL; got.Error != b.scanner.err.Error() || got.State != "unknown" {
+			t.Fatalf("reason not kept while waiting: %+v", got)
+		}
+		if kind, _ := b.scan(time.Second); kind != "patient" {
+			t.Fatalf("after %s: %s", delay, kind)
+		}
+	}
+	b.scanner.err = nil
+	if kind, err := b.scan(10 * time.Minute); kind != "patient" || err != nil {
+		t.Fatal(kind, err)
+	}
+	if kind, _ := b.scan(2 * time.Second); kind != "patient" || b.c.Status().WSL.Error != "" {
+		t.Fatal("normal interval not restored after a success:", kind)
+	}
+}
+func TestEntryRetriesAtOnceAfterWSLRestarts(t *testing.T) {
+	for name, change := range map[string]func(*service.Snapshot){
+		"stopped":      func(s *service.Snapshot) { s.State = "stopped" },
+		"new VM":       func(s *service.Snapshot) { s.VM = "2" },
+		"other distro": func(s *service.Snapshot) { s.Distro = "Debian" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBackoffTest(t)
+			for _, after := range []time.Duration{0, 15 * time.Second, 30 * time.Second} {
+				b.scan(after)
+			}
+			change(&b.scanner.state)
+			if kind, _ := b.scan(2 * time.Second); kind != "patient" {
+				t.Fatal("still waiting:", kind)
+			}
+			// The delay starts from the beginning too.
+			b.scan(14 * time.Second)
+			if kind, _ := b.scan(time.Second); kind != "patient" {
+				t.Fatal("delay not reset:", kind)
+			}
+		})
+	}
+}
+func TestOtherFailuresAreNotSpacedOut(t *testing.T) {
+	b := newBackoffTest(t)
+	b.scanner.err = errors.New("list failed")
+	b.scan(0)
+	if kind, _ := b.scan(2 * time.Second); kind != "patient" {
+		t.Fatal(kind)
+	}
+}

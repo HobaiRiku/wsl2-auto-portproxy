@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -19,7 +20,9 @@ import (
 )
 
 type Scanner interface {
+	State(ctx context.Context, distro string) (service.Snapshot, error)
 	Scan(ctx context.Context, distro string) (service.Snapshot, error)
+	ScanPatient(ctx context.Context, distro string) (service.Snapshot, error)
 }
 type Route struct {
 	Distro   string
@@ -75,6 +78,35 @@ type resource struct {
 	// oversize is set once lost datagrams were logged.
 	oversize bool
 }
+
+// entryFailures spaces out attempts to enter a distribution that did not let
+// commands in, because each attempt can hold up everything else using WSL.
+type entryFailures struct {
+	count      int
+	distro, vm string
+	err        error
+	retry      time.Time
+}
+
+const (
+	entryRetryFirst = 15 * time.Second
+	entryRetryMax   = 10 * time.Minute
+)
+
+func (f *entryFailures) same(s service.Snapshot) bool {
+	return s.State == "running" && s.Distro == f.distro && s.VM == f.vm
+}
+func (f *entryFailures) add(s service.Snapshot, err error, now time.Time) {
+	if !f.same(s) {
+		f.count = 0
+	}
+	delay := entryRetryMax
+	if f.count < 6 {
+		delay = min(entryRetryFirst<<f.count, entryRetryMax)
+	}
+	*f = entryFailures{count: f.count + 1, distro: s.Distro, vm: s.VM, err: err, retry: now.Add(delay)}
+}
+
 type Controller struct {
 	mu             sync.Mutex
 	registry       *registry.Registry
@@ -93,6 +125,7 @@ type Controller struct {
 	IgnoredPorts func() []int64
 	// holders lists the Windows processes that use a port.
 	holders func(protocol string, port int64) ([]uint32, error)
+	entry   entryFailures // used only by the scan loop
 }
 
 func New(r *registry.Registry, s Scanner, logger *slog.Logger, managementPort int) *Controller {
@@ -243,7 +276,7 @@ func (c *Controller) Run(ctx context.Context) {
 	for {
 		c.registry.Reload()
 		doc, _, _ := c.registry.Snapshot()
-		snapshot, err := c.scanner.Scan(ctx, doc.Config.Distro)
+		snapshot, err := c.scan(ctx, doc.Config.Distro, time.Now)
 		if ctx.Err() != nil {
 			return
 		}
@@ -255,6 +288,41 @@ func (c *Controller) Run(ctx context.Context) {
 		case <-c.registry.Wake():
 		}
 	}
+}
+
+// scan waits longer for WSL only while nothing is forwarded. Otherwise a slow
+// scan would keep forwarding to an address that is no longer confirmed. For
+// the same reason attempts are spaced out only while nothing is forwarded.
+func (c *Controller) scan(ctx context.Context, distro string, now func() time.Time) (service.Snapshot, error) {
+	c.mu.Lock()
+	idle := len(c.resources) == 0
+	c.mu.Unlock()
+	if !idle {
+		c.entry = entryFailures{}
+		return c.scanner.Scan(ctx, distro)
+	}
+	if now().Before(c.entry.retry) {
+		// Lists distributions without entering one, so WSL is not held up.
+		state, err := c.scanner.State(ctx, distro)
+		if err != nil {
+			return state, err
+		}
+		if c.entry.same(state) {
+			return state, c.entry.err
+		}
+		c.entry = entryFailures{}
+	}
+	snapshot, err := c.scanner.ScanPatient(ctx, distro)
+	var entry *service.EntryError
+	if errors.As(err, &entry) {
+		c.entry.add(snapshot, err, now())
+		return snapshot, err
+	}
+	// A failed listing says nothing about entering the distribution.
+	if err == nil {
+		c.entry = entryFailures{}
+	}
+	return snapshot, err
 }
 func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr error, now time.Time) {
 	mirrored := s.State == "running" && s.NetworkMode == "mirrored"
@@ -276,7 +344,7 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 			c.observed = s
 		}
 		c.observed.State = "unknown"
-		c.observed.Error = scanErr.Error()
+		c.observed.Fail(scanErr)
 		if c.lastOK.IsZero() || now.Sub(c.lastOK) > 15*time.Second {
 			c.stopLocked()
 			return
@@ -289,7 +357,6 @@ func (c *Controller) Reconcile(ctx context.Context, s service.Snapshot, scanErr 
 		s = c.last
 	} else {
 		c.observed = s
-		c.observed.Error = ""
 		c.last = s
 		c.lastOK = now
 	}

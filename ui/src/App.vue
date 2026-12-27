@@ -24,6 +24,11 @@ const rows = computed(() => service.status?.proxies || [])
 // One Windows port has a row per listen address; count it once.
 const countPorts = (state: string) => new Set(rows.value.filter((row) => row.state === state).map((row) => `${row.protocol}/${row.listen.split(':').pop()}`)).size
 const label = (state: string) => t(`state.${state}`)
+// Codes this version has no translation for fall back to the English advice.
+const scanHint = computed(() => {
+  const wsl = service.status?.wsl
+  return wsl?.errorCode === 'entry-timeout' ? t('app.entryTimeoutHint') : wsl?.hint
+})
 const now = ref(Date.now())
 const lastScan = computed(() => {
   const at = service.status?.wsl.lastScan
@@ -77,7 +82,7 @@ onUnmounted(() => { clearInterval(timer); clearInterval(clock) })
       <nav :aria-label="t('app.nav')"><button v-for="item in tabs" :key="item.id" :class="{ active: tab === item.id }" @click="selectTab(item.id)">{{ item.label }}</button></nav>
       <main>
         <NAlert v-if="service.error" type="warning" class="alert" :title="t('app.unreachable')">{{ service.error }}</NAlert>
-        <NAlert v-if="scanState === 'error'" type="error" class="alert" :title="t('app.scanError')">{{ service.status?.wsl.error }}</NAlert>
+        <NAlert v-if="scanState === 'error'" type="error" class="alert" :title="t('app.scanError')">{{ service.status?.wsl.error }}<p v-if="scanHint">{{ scanHint }}</p></NAlert>
         <NAlert v-if="service.status?.configError" type="error" class="alert" :title="t('app.configNotApplied')">{{ service.status.configError }}</NAlert>
         <NAlert v-if="tab !== 'ports' && service.status?.wsl.networkMode === 'mirrored'" type="info" class="alert" :title="t('app.mirroredTitle')">{{ t('app.mirroredBody') }}</NAlert>
         <section v-if="tab === 'overview'">

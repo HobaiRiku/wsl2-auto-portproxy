@@ -85,7 +85,7 @@ export interface Status {
   version: string
   startedAt: string
   configError?: string
-  wsl: { state: string; distro: string; ip: string; networkMode: string; lastScan?: string; error?: string }
+  wsl: { state: string; distro: string; ip: string; networkMode: string; lastScan?: string; error?: string; errorCode?: string; hint?: string }
   discovered: Discovered[]
   proxies: ProxyStatus[]
 }

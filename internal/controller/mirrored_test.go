@@ -222,6 +222,119 @@ func TestMirroredMappingLifecycle(t *testing.T) {
 	}
 }
 
+// The three rules for failed scans must not get in each other's way: a mapping
+// pauses at once, ends after 15 seconds, and only then are attempts to enter
+// the distribution spaced out.
+func TestMirroredMappingAndSpacedOutScans(t *testing.T) {
+	backend, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backend.Close()
+	go func() {
+		for {
+			conn, err := backend.Accept()
+			if err != nil {
+				return
+			}
+			conn.Write([]byte("x"))
+			conn.Close()
+		}
+	}()
+	target, local := int64(backend.Addr().(*net.TCPAddr).Port), freePort(t)
+	// A paused mapping accepts a connection but passes nothing on.
+	mapping := func() string {
+		conn, err := net.Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", local))
+		if err != nil {
+			return "closed"
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(2 * time.Second))
+		n, _ := conn.Read(make([]byte, 1))
+		return map[int]string{0: "paused", 1: "open"}[n]
+	}
+	r := registry.New(filepath.Join(t.TempDir(), "config.json"))
+	doc, _, _ := r.Snapshot()
+	if _, err := r.Replace(doc.Revision, []byte(fmt.Sprintf(`{"listenAddress":"127.0.0.1","predefined":{"tcp":["%d:%d"]}}`, local, target))); err != nil {
+		t.Fatal(err)
+	}
+	refused := &service.EntryError{Distro: "Ubuntu", Err: errors.New("refused")}
+	up := mirroredSnapshot(tcp("0.0.0.0", target))
+	up.Distro, up.VM = "Ubuntu", "1"
+	scanner := &mirroredScanner{up: up}
+	c := New(r, scanner, slog.New(slog.NewTextHandler(io.Discard, nil)), 0)
+	defer c.Stop()
+	c.holders = func(string, int64) ([]uint32, error) { return nil, nil }
+	now := time.Now()
+	for _, step := range []struct {
+		name  string
+		after time.Duration
+		err   error
+		vm    string
+		scan  string // which kind of scan runs
+		state string // of the mapping: open, paused or closed
+	}{
+		{"start", 0, nil, "1", "patient", "open"},
+		{"works", 2 * time.Second, nil, "1", "normal", "open"},
+		{"first failure", 2 * time.Second, refused, "1", "normal", "paused"},
+		{"recovers in time", 7 * time.Second, nil, "1", "normal", "open"},
+		{"fails again", 7 * time.Second, refused, "1", "normal", "paused"},
+		// No spacing yet: the mapping may still come back within 15 seconds.
+		{"tries again soon", 7 * time.Second, refused, "1", "normal", "paused"},
+		{"too long", 2 * time.Second, refused, "1", "normal", "closed"},
+		{"now patient", 2 * time.Second, refused, "1", "patient", "closed"},
+		{"spaced out", 14 * time.Second, refused, "1", "state", "closed"},
+		// WSL answers again, but wslpp only finds out with the next attempt.
+		{"still waiting", 0, nil, "1", "state", "closed"},
+		{"next attempt", time.Second, nil, "1", "patient", "open"},
+		{"normal again", 2 * time.Second, nil, "1", "normal", "open"},
+		{"fails", 16 * time.Second, refused, "1", "normal", "closed"},
+		{"patient", 2 * time.Second, refused, "1", "patient", "closed"},
+		{"WSL restarted", 2 * time.Second, nil, "2", "patient", "open"},
+	} {
+		now = now.Add(step.after)
+		scanner.kind, scanner.err, scanner.up.VM = "", step.err, step.vm
+		snapshot, err := c.scan(context.Background(), "", func() time.Time { return now })
+		c.Reconcile(context.Background(), snapshot, err, now)
+		state := mapping()
+		if scanner.kind != step.scan || state != step.state {
+			t.Fatalf("%s: %s scan, mapping %s; want %s, %s", step.name, scanner.kind, state, step.scan, step.state)
+		}
+		status := c.Status()
+		if step.state != "open" && (status.Mirrored != nil || status.WSL.State != "unknown" || status.WSL.Error == "") {
+			t.Fatalf("%s: old results shown as current: %+v", step.name, status)
+		}
+	}
+}
+
+// mirroredScanner notes the last kind of scan. Listing always works.
+type mirroredScanner struct {
+	up   service.Snapshot
+	err  error
+	kind string
+}
+
+func (s *mirroredScanner) listed() service.Snapshot {
+	return service.Snapshot{State: "running", Distro: s.up.Distro, VM: s.up.VM, NetworkMode: "unknown"}
+}
+func (s *mirroredScanner) enter(kind string) (service.Snapshot, error) {
+	s.kind = kind
+	if s.err != nil {
+		return s.listed(), s.err
+	}
+	return s.up, nil
+}
+func (s *mirroredScanner) State(context.Context, string) (service.Snapshot, error) {
+	s.kind = "state"
+	return s.listed(), nil
+}
+func (s *mirroredScanner) Scan(context.Context, string) (service.Snapshot, error) {
+	return s.enter("normal")
+}
+func (s *mirroredScanner) ScanPatient(context.Context, string) (service.Snapshot, error) {
+	return s.enter("patient")
+}
+
 func TestMirroredMappingToATakenWindowsPort(t *testing.T) {
 	taken, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

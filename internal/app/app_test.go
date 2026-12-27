@@ -17,6 +17,12 @@ func (stoppedScanner) Scan(context.Context, string) (service.Snapshot, error) {
 	now := time.Now()
 	return service.Snapshot{State: "stopped", Distro: "Test", NetworkMode: "unknown", LastScan: &now}, nil
 }
+func (s stoppedScanner) State(ctx context.Context, distro string) (service.Snapshot, error) {
+	return s.Scan(ctx, distro)
+}
+func (s stoppedScanner) ScanPatient(ctx context.Context, distro string) (service.Snapshot, error) {
+	return s.Scan(ctx, distro)
+}
 func TestAppReservesEndpointAndShutsDown(t *testing.T) {
 	home := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
