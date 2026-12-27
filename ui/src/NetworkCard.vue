@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { NAlert, NCard } from 'naive-ui'
+import { computed, ref } from 'vue'
+import { NAlert, NButton, NCard } from 'naive-ui'
 import type { VersionValue } from './api'
 import { useI18n } from './i18n'
+import SwitchDialog from './SwitchDialog.vue'
 import { useService } from './store'
 
 const service = useService()
@@ -32,6 +33,9 @@ const alertType = computed(() => {
   if (report.value?.status === 'mismatch') return 'warning'
   return report.value?.status === 'match' && !report.value.inferred && !report.value.configured.issues.length ? 'success' : 'info'
 })
+// Without a known mode in use, both directions make sense.
+const targets = computed(() => (['mirrored', 'nat'] as const).filter((mode) => stopped.value || report.value?.effective !== mode))
+const target = ref<'mirrored' | 'nat' | null>(null)
 </script>
 
 <template>
@@ -44,10 +48,13 @@ const alertType = computed(() => {
         <div><dt>{{ t('network.windows') }}</dt><dd>{{ version(report.windows) }}<small v-if="report.windows.error">{{ report.windows.error }}</small></dd></div>
         <div><dt>{{ t('network.wsl') }}</dt><dd>{{ version(report.wsl) }}<small v-if="report.wsl.error">{{ report.wsl.error }}</small></dd></div>
       </dl>
+      <NAlert v-if="report.configured.switchUnfinished" type="warning" class="alert">{{ t('switch.unfinished') }}<code class="command">{{ report.commands.restore }}</code></NAlert>
       <NAlert :type="alertType">
         <div v-for="issue in report.configured.issues" :key="issue.code">{{ t(`network.issue.${issue.code}`, { lines: issue.lines.join(', ') }) }}</div>
         <div>{{ t(`network.status.${statusKey}`) }} <template v-if="report.reason">{{ t(`network.reason.${report.reason}`) }}</template></div>
       </NAlert>
+      <div class="actions"><NButton v-for="mode in targets" :key="mode" size="small" @click="target = mode">{{ t('switch.button', { mode }) }}</NButton></div>
+      <SwitchDialog v-if="target" :mode="target" :commands="report.commands" @close="target = null" />
     </template>
     <span v-else class="muted">{{ service.networkError ? t('network.unavailable', { error: service.networkError }) : t('network.loading') }}</span>
   </NCard>

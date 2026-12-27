@@ -120,6 +120,9 @@ func Build(status controller.Status, c config.Config, view hvfirewall.View, prog
 	return out
 }
 
+// Command is runnable for commands outside the port list.
+func Command(command, program string) string { return runnable(command, program) }
+
 // runnable makes a wslpp command work when pasted into PowerShell, where the
 // installed program is not on the PATH. The path itself is fixed text: the real
 // one may contain characters with a meaning to PowerShell.

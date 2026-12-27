@@ -69,12 +69,14 @@ export interface NetworkReport {
   othersRunning: boolean
   effective: string
   inferred: boolean
-  configured: { state: 'set' | 'unset' | 'missing' | 'ambiguous' | 'unreadable'; mode?: string; path?: string; issues: { code: string; lines: number[] }[]; error?: string }
+  configured: { state: 'set' | 'unset' | 'missing' | 'ambiguous' | 'unreadable'; mode?: string; path?: string; issues: { code: string; lines: number[] }[]; error?: string; switchUnfinished?: boolean }
   startedAt?: string
   windows: VersionValue
   wsl: VersionValue
   status: 'match' | 'mismatch' | 'not-running' | 'unknown'
   reason?: string
+  // Texts to copy; the API cannot switch the mode.
+  commands: Record<string, string>
 }
 export interface Status {
   version: string

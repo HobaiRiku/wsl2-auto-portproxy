@@ -70,7 +70,7 @@ func TestNetworkIsReadOnly(t *testing.T) {
 	server.Start()
 	t.Cleanup(server.Close)
 	body, _ := io.ReadAll(request(t, server, "GET", "/api/network", "").Body)
-	if !bytes.Contains(body, []byte(`"status":"unknown"`)) {
+	if !bytes.Contains(body, []byte(`"status":"unknown"`)) || !bytes.Contains(body, []byte(`"commands":{"mirrored":".\\wslpp.exe network set mirrored","nat":".\\wslpp.exe network set nat","restore":".\\wslpp.exe network restore"}`)) {
 		t.Fatalf("%s", body)
 	}
 	for _, method := range []string{"POST", "PUT", "DELETE"} {
@@ -98,7 +98,7 @@ func TestOnlyConfigCanBeWritten(t *testing.T) {
 	if !bytes.Contains(body, []byte(`"mode":"","ports":[],"firewall":{"state":"unreadable","error":"denied"`)) || !slices.Equal(refreshes, []bool{true}) {
 		t.Fatalf("%s %v", body, refreshes)
 	}
-	for _, path := range []string{"health", "status", "distros", "network", "ports", "ports/allow", "ports/revoke", "ports/clean", "ports/tcp/8080", "firewall", "firewall/rules", "rules", "port", "elevate", "logs", ""} {
+	for _, path := range []string{"health", "status", "distros", "network", "network/set", "network/nat", "network/mirrored", "network/restore", "ports", "ports/allow", "ports/revoke", "ports/clean", "ports/tcp/8080", "firewall", "firewall/rules", "rules", "port", "elevate", "logs", ""} {
 		for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
 			if response := request(t, server, method, "/api/"+path, "{}"); response.StatusCode != 404 && response.StatusCode != 405 {
 				t.Errorf("%s /api/%s: %d", method, path, response.StatusCode)

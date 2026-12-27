@@ -153,7 +153,16 @@ func New(o Options) http.Handler {
 			problem(w, 503, "network check unavailable")
 			return
 		}
-		reply(w, 200, o.Network(o.Controller.Status().WSL))
+		// Only texts to copy: switching ends all work in WSL, so nothing here
+		// can start it.
+		reply(w, 200, struct {
+			netmode.Report
+			Commands map[string]string `json:"commands"`
+		}{o.Network(o.Controller.Status().WSL), map[string]string{
+			"mirrored": ports.Command("wslpp network set mirrored", o.Program),
+			"nat":      ports.Command("wslpp network set nat", o.Program),
+			"restore":  ports.Command("wslpp network restore", o.Program),
+		}})
 	})
 	mux.HandleFunc("GET /api/ports", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, o.ports(r.Context(), r.URL.Query().Get("refresh") == "1"))

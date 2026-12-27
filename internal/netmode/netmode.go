@@ -4,6 +4,7 @@ package netmode
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -60,6 +61,11 @@ type Configured struct {
 	ModifiedAt *time.Time `json:"modifiedAt,omitempty"`
 	Issues     []Issue    `json:"issues"`
 	Error      string     `json:"error,omitempty"`
+	// SwitchUnfinished means wslpp network set was interrupted, or is running.
+	SwitchUnfinished bool `json:"switchUnfinished,omitempty"`
+	// changedByUs means that wslpp made the last change to the file.
+	changedByUs bool
+	hash        string // of the file
 }
 
 // Issue points at .wslconfig lines that may not do what they seem to.
@@ -151,6 +157,7 @@ func (c *Checker) configured() Configured {
 		c.pending = read
 		go func() {
 			read.result = c.readFile()
+			read.result.applyRecord()
 			c.fileMu.Lock()
 			c.pending = nil
 			c.fileMu.Unlock()
@@ -213,6 +220,7 @@ func (c *Checker) readFile() Configured {
 	out.Path = path
 	modified := info.ModTime()
 	out.ModifiedAt = &modified
+	out.hash = fmt.Sprintf("%x", sha256.Sum256(data))
 	return out
 }
 
@@ -307,7 +315,12 @@ func restartNeeded(r Report) bool {
 	if r.StartedAt == nil || r.Configured.ModifiedAt == nil {
 		return false
 	}
-	return r.Configured.ModifiedAt.Sub(*r.StartedAt) >= restartMargin
+	margin := restartMargin
+	if r.Configured.changedByUs {
+		// The change is certain and recent, so even seconds count.
+		margin = time.Nanosecond
+	}
+	return r.Configured.ModifiedAt.Sub(*r.StartedAt) >= margin
 }
 
 // olderBuild reports a known Windows version below the mirrored minimum.
@@ -387,6 +400,9 @@ func (r Report) Lines() []string {
 // Notes explains the .wslconfig issues and ends with the conclusion.
 func (r Report) Notes() []string {
 	var out []string
+	if r.Configured.SwitchUnfinished {
+		out = append(out, "A network mode switch by wslpp is still running or was interrupted. If it is not running, go back with: wslpp network restore")
+	}
 	for _, issue := range r.Configured.Issues {
 		out = append(out, fmt.Sprintf(".wslconfig line %s: %s.", joinLines(issue.Lines), issueText[issue.Code]))
 	}

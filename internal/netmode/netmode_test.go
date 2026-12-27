@@ -2,7 +2,9 @@ package netmode
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,5 +175,80 @@ func TestInferredModeIsMarked(t *testing.T) {
 	s.ModeInferred = true
 	if r := checker(t.TempDir()).Check(s); !r.Inferred || !strings.Contains(r.Lines()[1], "inferred") {
 		t.Fatalf("%+v", r)
+	}
+}
+
+func TestUnfinishedSwitchIsReported(t *testing.T) {
+	dir := t.TempDir()
+	c := &Checker{Profile: func() (string, error) { return dir, nil }, WSLVersion: func(context.Context) (string, error) { return "2.4.11", nil }}
+	if err := os.Mkdir(filepath.Join(dir, ".wslpp"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for phase, want := range map[string]bool{"": false, "changing": true, "restoring": true, "waiting": false, "done": false, "restored": false} {
+		if phase != "" {
+			os.WriteFile(filepath.Join(dir, ".wslpp", "network-switch.json"), []byte(`{"phase":"`+phase+`"}`), 0600)
+		} else {
+			os.Remove(filepath.Join(dir, ".wslpp", "network-switch.json"))
+		}
+		r := c.Check(service.Snapshot{State: "stopped"})
+		if r.Configured.SwitchUnfinished != want || strings.Contains(strings.Join(r.Notes(), "\n"), "network restore") != want {
+			t.Errorf("%q: %+v %v", phase, r.Configured, r.Notes())
+		}
+	}
+}
+
+func TestMirroredProblem(t *testing.T) {
+	for _, tc := range []struct{ windows, wsl, want string }{
+		{"10.0.22621", "2.0.9.0", ""}, {"10.0.26100", "2.4.11", ""},
+		{"10.0.19045", "2.4.11", "Windows 11"}, {"10.0.26100", "2.0.8", "wsl --update"}, {"", "2.4.11", "Windows version"}, {"10.0.26100", "", "WSL version"},
+	} {
+		got := Report{Windows: Value{Value: tc.windows}, WSL: Value{Value: tc.wsl}}.MirroredProblem()
+		if (got == "") != (tc.want == "") || !strings.Contains(got, tc.want) {
+			t.Errorf("%+v: %q", tc, got)
+		}
+	}
+}
+
+// Seconds after WSL started, the file time alone proves nothing, but the record
+// of the switch does.
+func TestRecordTellsThatARestartIsNeeded(t *testing.T) {
+	now := time.Now()
+	const file = "[wsl2]\nnetworkingMode=mirrored\n"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(file)))
+	for _, tc := range []struct {
+		name, record, mode string
+		saved              time.Duration // relative to the start of WSL
+		reason             string
+	}{
+		{"set --no-restart", `{"phase":"waiting","afterSHA256":"` + sum + `"}`, "nat", 5 * time.Second, "restart-needed"},
+		{"restore --no-restart", `{"phase":"restored","beforeSHA256":"` + sum + `"}`, "nat", 5 * time.Second, "restart-needed"},
+		{"restarted since", `{"phase":"waiting","afterSHA256":"` + sum + `"}`, "nat", -5 * time.Second, "other"},
+		{"edited since", `{"phase":"waiting","afterSHA256":"other"}`, "nat", 5 * time.Second, "other"},
+		{"edited long after the start", `{"phase":"waiting","afterSHA256":"other"}`, "nat", time.Hour, "restart-needed"},
+		{"switched with a restart", `{"phase":"done","afterSHA256":"` + sum + `"}`, "nat", 5 * time.Second, "other"},
+		{"restored, but edited since", `{"phase":"restored","beforeSHA256":"","afterSHA256":"` + sum + `"}`, "nat", 5 * time.Second, "other"},
+		{"no record", "", "nat", 5 * time.Second, "other"},
+		{"no record, long after the start", "", "nat", time.Hour, "restart-needed"},
+		{"damaged record", "{", "nat", 5 * time.Second, "other"},
+		{"in use already", `{"phase":"waiting","afterSHA256":"` + sum + `"}`, "mirrored", 5 * time.Second, ""},
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, ".wslconfig")
+		if err := errors.Join(os.WriteFile(path, []byte(file), 0600), os.Mkdir(filepath.Join(dir, ".wslpp"), 0700)); err != nil {
+			t.Fatal(err)
+		}
+		if tc.record != "" {
+			if err := os.WriteFile(filepath.Join(dir, ".wslpp", "network-switch.json"), []byte(tc.record), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		started := now.Add(-2 * time.Hour)
+		if err := os.Chtimes(path, now, started.Add(tc.saved)); err != nil {
+			t.Fatal(err)
+		}
+		r := checker(dir).Check(running(tc.mode, started))
+		if r.Reason != tc.reason || tc.reason == "restart-needed" && !strings.Contains(strings.Join(r.Notes(), "\n"), "wsl --shutdown") {
+			t.Errorf("%s: %s %q %q", tc.name, r.Status, r.Reason, r.Notes())
+		}
 	}
 }

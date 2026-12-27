@@ -88,6 +88,20 @@ const zh = {
       continuation: '.wslconfig 第 {lines} 行：行尾的反斜杠把相邻两行连在一起，无法确定设置。'
     }
   },
+  switch: {
+    button: '切换到 {mode}…',
+    title: '切换到 {mode} 模式',
+    stops: '切换会重启 WSL：所有发行版中的服务、终端、容器和编辑器远程会话都会中断，未保存的工作会丢失。Docker Desktop 可能需要手动重启。',
+    impact: {
+      mirrored: '切换到 mirrored 后，wslpp 不再转发，端口映射和访问限制（allowlist）不生效，由 Hyper-V 防火墙决定谁能访问。原先通过 wslpp 开放的端口通常需要另外放行。',
+      nat: '切换到 NAT 后，WSL 中监听所有地址的端口会由 wslpp 自动转发并向局域网开放，以后启动的服务也一样。如果只想开放 predefined 中的端口，请先在配置中开启 onlyPredefined。'
+    },
+    file: '命令只修改 .wslconfig 中的 networkingMode，并保留备份。确认前会列出正在运行的发行版和受影响的端口；如果没有切换成功，会自动还原并再次重启 WSL。',
+    switch: '网页不能切换模式。请在普通（非管理员）PowerShell 中运行下面的命令；没有安装 wslpp 时，要先进入 wslpp.exe 所在的目录。',
+    restore: '切换后如果 VPN 或网络不正常，用下面的命令退回：',
+    noRestart: '加上 --no-restart 则只修改 .wslconfig，由你自行选择时间运行 wsl --shutdown。',
+    unfinished: 'wslpp 的模式切换正在进行，或者中途被打断。如果没有在进行，请在普通 PowerShell 中运行下面的命令还原：'
+  },
   mirrored: {
     empty: 'WSL 中暂无正在监听的端口。',
     portsUnreadable: '无法读取 WSL 端口列表：{error}',
@@ -369,6 +383,20 @@ const en: Messages = {
       continuation: '.wslconfig line {lines}: a trailing backslash joins two lines, so the setting is unclear.'
     }
   },
+  switch: {
+    button: 'Switch to {mode}…',
+    title: 'Switch to {mode} mode',
+    stops: 'Switching restarts WSL. That ends the services, terminals, containers and remote editor sessions in every distribution, and unsaved work is lost. Docker Desktop may have to be restarted by hand.',
+    impact: {
+      mirrored: 'In mirrored mode wslpp forwards nothing, port mappings and the allowlist have no effect, and the Hyper-V firewall decides who can connect. Ports that wslpp opened usually have to be allowed again there.',
+      nat: 'In NAT mode wslpp forwards every WSL port that listens on all addresses, which opens it to your network. This includes services you start later. To open only the ports in predefined, turn on onlyPredefined in the config first.'
+    },
+    file: 'The command only changes networkingMode in .wslconfig and keeps a backup. Before it asks for confirmation, it lists the running distributions and the ports affected. If the switch fails, it puts the file back and restarts WSL once more.',
+    switch: 'This page cannot switch the mode. Run the command below in a normal PowerShell window, not as administrator. If wslpp is not installed, go to the folder with wslpp.exe first.',
+    restore: 'If a VPN or the network does not work afterwards, go back with:',
+    noRestart: 'With --no-restart, only .wslconfig changes, and you choose when to run wsl --shutdown.',
+    unfinished: 'A network mode switch by wslpp is still running or was interrupted. If it is not running, go back by running this in a normal PowerShell window:'
+  },
   mirrored: {
     empty: 'Nothing is listening in WSL.',
     portsUnreadable: 'Cannot read the WSL port list: {error}',
@@ -648,6 +676,20 @@ const ja: Messages = {
       unrecognized: '.wslconfig {lines} 行目：このモードは認識できないため、WSL は NAT を使用します。',
       continuation: '.wslconfig {lines} 行目：行末のバックスラッシュで 2 行が連結され、設定を判断できません。'
     }
+  },
+  switch: {
+    button: '{mode} に切り替え…',
+    title: '{mode} モードに切り替え',
+    stops: '切り替えると WSL が再起動します。すべてのディストリビューションのサービス、ターミナル、コンテナー、エディターのリモート接続が終了し、保存していない作業は失われます。Docker Desktop は手動での再起動が必要な場合があります。',
+    impact: {
+      mirrored: 'mirrored モードでは wslpp は転送せず、ポートのマッピングとアクセス制限（allowlist）は適用されません。接続の可否は Hyper-V ファイアウォールが決めます。wslpp で公開していたポートは、通常あらためて許可が必要です。',
+      nat: 'NAT モードでは、WSL ですべてのアドレスを待ち受けるポートを wslpp が自動的に転送し、LAN に公開します。後から起動したサービスも同様です。predefined のポートだけを公開するには、先に設定で onlyPredefined を有効にしてください。'
+    },
+    file: 'コマンドは .wslconfig の networkingMode だけを変更し、バックアップを残します。確認の前に、実行中のディストリビューションと影響を受けるポートを表示します。切り替えに失敗した場合は元に戻し、WSL をもう一度再起動します。',
+    switch: 'この画面からモードは切り替えられません。次のコマンドを、管理者ではない通常の PowerShell で実行してください。インストールしていない場合は、先に wslpp.exe のあるフォルダーへ移動してください。',
+    restore: '切り替え後に VPN やネットワークが正常に動作しない場合は、次のコマンドで元に戻せます。',
+    noRestart: '--no-restart を付けると .wslconfig だけを変更し、wsl --shutdown は都合のよいときに自分で実行できます。',
+    unfinished: 'wslpp によるモードの切り替えが実行中か、途中で中断されました。実行中でない場合は、通常の PowerShell で次のコマンドを実行して元に戻してください。'
   },
   mirrored: {
     empty: 'WSL で待ち受けているポートはありません。',

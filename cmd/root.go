@@ -163,9 +163,9 @@ func Execute(version string) error {
 		if err != nil {
 			return err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		scanner := service.Scanner{}
+		scanner := patientScanner()
 		distros, listErr := scanner.Distros(ctx)
 		state, scanErr := scanner.Scan(ctx, doctorDistro)
 		if scanErr != nil {
@@ -203,9 +203,9 @@ func Execute(version string) error {
 	var networkDistro string
 	networkCmd := &cobra.Command{Use: "network", Short: "Check the WSL network mode"}
 	networkStatus := &cobra.Command{Use: "status", Short: "Compare the network mode in use with .wslconfig, without starting WSL", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		state, err := service.Scanner{}.Scan(ctx, networkDistro)
+		state, err := patientScanner().Scan(ctx, networkDistro)
 		if err != nil {
 			state.Error = err.Error()
 		}
@@ -216,6 +216,7 @@ func Execute(version string) error {
 	}}
 	networkStatus.Flags().StringVar(&networkDistro, "distro", "", "WSL distribution to check (default: the WSL default distribution)")
 	networkCmd.AddCommand(networkStatus)
+	networkCmd.AddCommand(o.networkSwitchCommands()...)
 	root.AddCommand(networkCmd)
 	root.AddCommand(o.portCommand())
 	var account, ownerSID, importConfig string
@@ -416,4 +417,9 @@ func printJSON(out io.Writer, data json.RawMessage) error {
 	}
 	_, err := fmt.Fprintln(out, formatted.String())
 	return err
+}
+
+// patientScanner allows for a first answer from WSL that takes half a minute.
+func patientScanner() service.Scanner {
+	return service.Scanner{Runner: service.CommandRunner{Timeout: 45 * time.Second}}
 }

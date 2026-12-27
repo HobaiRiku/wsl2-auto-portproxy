@@ -12,6 +12,7 @@ On Windows 11 22H2 or later, try WSL's built-in mirrored networking mode first, 
 - Custom port mappings and ignored ports, applied without a restart
 - Client IP allowlist per port
 - In mirrored mode: shows what the firewall does with each WSL port, and allows single ports on request
+- Switches WSL between NAT and mirrored mode, checks the result, and goes back if it fails
 - Web interface (English / 中文 / 日本語)
 - Runs in the background from Windows startup, with no password needed by default
 
@@ -224,6 +225,8 @@ These limits may change. Microsoft's [networking](https://learn.microsoft.com/en
 
 ### Enable mirrored mode
 
+wslpp can do steps 1 and 2 for you; see [Switch the network mode](#switch-the-network-mode). By hand:
+
 1. Add this to `%UserProfile%\.wslconfig`:
 
    ```ini
@@ -245,7 +248,30 @@ These limits may change. Microsoft's [networking](https://learn.microsoft.com/en
 
    The GUID is WSL's `VMCreatorId`. Microsoft also documents setting `DefaultInboundAction` to `Allow`, but that opens every port that has no blocking rule.
 
-As with wslpp, services must listen on `0.0.0.0` or another non-loopback address to be reachable from other devices. To go back to NAT, remove the `networkingMode` line and run `wsl --shutdown` again.
+As with wslpp, services must listen on `0.0.0.0` or another non-loopback address to be reachable from other devices. To go back to NAT, remove the `networkingMode` line and run `wsl --shutdown` again, or use `wslpp network set nat`.
+
+### Switch the network mode
+
+Run these in a normal terminal, not as administrator:
+
+```powershell
+.\wslpp.exe network set mirrored
+.\wslpp.exe network set nat
+.\wslpp.exe network restore
+```
+
+`set` changes `networkingMode` in `%UserProfile%\.wslconfig`, restarts WSL, starts one distribution and checks which mode WSL really uses. **Restarting WSL ends all work in every distribution, including Docker Desktop. Save it first.**
+
+- Nothing is changed before you type the mode's name. Until then, the command lists the running distributions and the ports affected.
+- **Switching to NAT opens ports.** wslpp forwards every WSL port that listens on all addresses, unless `onlyPredefined` is set.
+- If WSL does not start in the new mode, wslpp puts `.wslconfig` back and restarts WSL once more. The first start can take a minute or more; wslpp waits three minutes, then asks whether to go on waiting.
+- `restore` takes the last switch back, for example when a VPN stops working. The file gets exactly its earlier content. If you edited it in the meantime, only `networkingMode` goes back.
+- `--no-restart` only changes the file; the mode changes after your next `wsl --shutdown`. `--yes` skips the question, for scripts. After three minutes without an answer from WSL, it goes back by itself.
+- Backups are next to `.wslconfig`, named `.wslconfig.wslpp-<time>.bak`. The last three are kept.
+- If a switch is interrupted, for example by a closed window or a power failure, `wslpp network status` and the web interface say so. Run `network restore` to go back, or the same `set` again to finish it.
+- wslpp does not edit a file in which the setting is unclear, such as one that has it twice. It shows the lines instead.
+
+The web interface explains the effects and shows these commands, but cannot run them.
 
 ### Use wslpp in mirrored mode
 
