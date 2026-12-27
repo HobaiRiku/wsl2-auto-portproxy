@@ -3,36 +3,52 @@
 package windowsservice
 
 import (
-	"encoding/xml"
+	"os"
+	"os/user"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/atomicfile"
+	"golang.org/x/sys/windows"
 )
 
-func TestTaskXMLIsWellFormedAndEscaped(t *testing.T) {
-	d := Deployment{Home: `C:\Program Data\wslpp & co\data`, Listen: "127.0.0.1:47831", OwnerSID: "S-1-5-21-1-2-3-1001", Executable: `C:\Program Data\wslpp & co\bin\wslpp.exe`}
-	var task struct {
-		Principal struct {
-			UserID    string `xml:"UserId"`
-			LogonType string `xml:"LogonType"`
-		} `xml:"Principals>Principal"`
-		Exec struct {
-			Command   string `xml:"Command"`
-			Arguments string `xml:"Arguments"`
-		} `xml:"Actions>Exec"`
+func TestSystemCommandUsesSystemDirectory(t *testing.T) {
+	for _, name := range []string{"schtasks.exe", "netsh.exe"} {
+		cmd := systemCommand(name, "/?")
+		if cmd.Err != nil || !filepath.IsAbs(cmd.Path) {
+			t.Fatalf("%q: %v", cmd.Path, cmd.Err)
+		}
+		if _, err := os.Stat(cmd.Path); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// encoding/xml rejects the UTF-16 declaration; the body is what matters.
-	body := strings.Replace(taskXML(d), `encoding="UTF-16"`, `encoding="UTF-8"`, 1)
-	if err := xml.Unmarshal([]byte(body), &task); err != nil {
+}
+
+// The background task has standard rights, but install and earlier versions ran
+// as administrator. What they wrote must stay writable for the owner account.
+func TestDataFilesGiveTheOwnerFullControl(t *testing.T) {
+	current, err := user.Current()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if task.Principal.UserID != d.OwnerSID || task.Principal.LogonType != "S4U" {
-		t.Fatalf("principal %+v", task.Principal)
+	dir := t.TempDir()
+	if err := dataAccess(dir, current.Uid); err != nil {
+		t.Fatal(err)
 	}
-	if task.Exec.Command != d.Executable {
-		t.Fatalf("command %q", task.Exec.Command)
-	}
-	want := `run --home "C:\Program Data\wslpp & co\data" --listen 127.0.0.1:47831`
-	if task.Exec.Arguments != want {
-		t.Fatalf("arguments %q, want %q", task.Exec.Arguments, want)
+	for _, name := range []string{"config.json", "wslpp.log"} {
+		path := filepath.Join(dir, name)
+		if err := atomicfile.Write(path, []byte("{}"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		descriptor, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := descriptor.String()
+		// LA is how Windows writes the built-in Administrator.
+		if !strings.Contains(text, "(A;ID;FA;;;"+current.Uid+")") && !strings.Contains(text, "(A;ID;FA;;;LA)") {
+			t.Errorf("%s: %s", name, text)
+		}
 	}
 }

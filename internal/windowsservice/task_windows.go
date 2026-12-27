@@ -3,9 +3,6 @@
 package windowsservice
 
 import (
-	"bytes"
-	"encoding/binary"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,126 +10,65 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
-	"unicode/utf16"
 	"unsafe"
 
 	"github.com/HobaiRiku/wsl2-auto-portproxy/internal/atomicfile"
 	"golang.org/x/sys/windows"
 )
 
-// The default deployment is a Task Scheduler task with an S4U principal: it
-// runs as the WSL owner without a stored password, in the background from
-// boot, which a Windows service can only do with the account password.
-const (
-	modeService = "service"
-	modeTask    = "task"
-)
-
-func escapeXML(s string) string {
-	var b bytes.Buffer
-	xml.EscapeText(&b, []byte(s))
-	return b.String()
-}
-
-// taskXML describes the task. The boot trigger repeats every five minutes and
-// IgnoreNew skips runs while one is active, so a crashed instance comes back;
-// stop therefore disables the task as well as ending it.
-func taskXML(d Deployment) string {
-	args := []string{"run", "--home", d.Home, "--listen", d.Listen}
-	for i, arg := range args {
-		args[i] = syscall.EscapeArg(arg)
+// systemCommand runs a tool from the Windows system directory, not from PATH.
+func systemCommand(name string, args ...string) *exec.Cmd {
+	directory, err := windows.GetSystemDirectory()
+	cmd := exec.Command(filepath.Join(directory, name), args...)
+	if err != nil {
+		cmd.Err = err
 	}
-	return `<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo>
-    <Description>WSL Port Proxy: Windows to WSL TCP/UDP forwarding</Description>
-  </RegistrationInfo>
-  <Triggers>
-    <BootTrigger>
-      <Enabled>true</Enabled>
-      <Repetition>
-        <Interval>PT5M</Interval>
-        <StopAtDurationEnd>false</StopAtDurationEnd>
-      </Repetition>
-    </BootTrigger>
-  </Triggers>
-  <Principals>
-    <Principal id="Author">
-      <UserId>` + escapeXML(d.OwnerSID) + `</UserId>
-      <LogonType>S4U</LogonType>
-      <RunLevel>LeastPrivilege</RunLevel>
-    </Principal>
-  </Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <IdleSettings>
-      <StopOnIdleEnd>false</StopOnIdleEnd>
-      <RestartOnIdle>false</RestartOnIdle>
-    </IdleSettings>
-    <AllowStartOnDemand>true</AllowStartOnDemand>
-    <Enabled>true</Enabled>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>5</Priority>
-    <RestartOnFailure>
-      <Interval>PT1M</Interval>
-      <Count>999</Count>
-    </RestartOnFailure>
-  </Settings>
-  <Actions Context="Author">
-    <Exec>
-      <Command>` + escapeXML(d.Executable) + `</Command>
-      <Arguments>` + escapeXML(strings.Join(args, " ")) + `</Arguments>
-      <WorkingDirectory>` + escapeXML(d.Home) + `</WorkingDirectory>
-    </Exec>
-  </Actions>
-</Task>
-`
+	return cmd
 }
-
 func schtasks(args ...string) error {
-	out, err := exec.Command("schtasks.exe", args...).CombinedOutput()
+	out, err := systemCommand("schtasks.exe", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("schtasks %s: %w: %s", args[0], err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
-func taskExists() bool { return exec.Command("schtasks.exe", "/Query", "/TN", Name).Run() == nil }
+func taskExists() bool { return systemCommand("schtasks.exe", "/Query", "/TN", Name).Run() == nil }
 
-// registerTask passes the definition as a UTF-16 file, the encoding schtasks
-// expects for /XML.
-func registerTask(d Deployment) error {
-	text := utf16.Encode([]rune(taskXML(d)))
-	data := make([]byte, 2, 2+2*len(text))
-	binary.LittleEndian.PutUint16(data, 0xFEFF)
-	for _, c := range text {
-		data = binary.LittleEndian.AppendUint16(data, c)
-	}
+// registerTask creates or replaces the task. The definition is a UTF-16 file,
+// the encoding schtasks expects for /XML.
+func registerTask(d Deployment) error { return registerDefinition(utf16File(taskXML(d))) }
+func registerDefinition(data []byte) error {
 	file := filepath.Join(root(), "task.xml")
 	if err := atomicfile.Write(file, data, 0600); err != nil {
 		return err
 	}
 	defer os.Remove(file)
-	return schtasks("/Create", "/TN", Name, "/XML", file)
+	return schtasks("/Create", "/F", "/TN", Name, "/XML", file)
+}
+
+// registeredTask reads the definition the way Task Scheduler stores it, so an
+// update that fails can put the same one back.
+func registeredTask() ([]byte, error) {
+	directory, err := windows.GetSystemDirectory()
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(directory, "Tasks", Name))
 }
 
 // The rule follows the installed binary: without it, inbound connections from
 // other devices are dropped because background processes get no firewall prompt.
 func addFirewallRule(program string) error {
 	removeFirewallRule(program)
-	out, err := exec.Command("netsh.exe", "advfirewall", "firewall", "add", "rule", "name="+Name, "dir=in", "action=allow", "enable=yes", "profile=any", "program="+program).CombinedOutput()
+	out, err := systemCommand("netsh.exe", "advfirewall", "firewall", "add", "rule", "name="+Name, "dir=in", "action=allow", "enable=yes", "profile=any", "program="+program).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("firewall rule: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 func removeFirewallRule(program string) {
-	exec.Command("netsh.exe", "advfirewall", "firewall", "delete", "rule", "name="+Name, "program="+program).Run()
+	systemCommand("netsh.exe", "advfirewall", "firewall", "delete", "rule", "name="+Name, "program="+program).Run()
 }
 
 // running reports whether any process runs the given image, which is how a
@@ -205,7 +141,10 @@ func startTask(d Deployment) error {
 	if err := schtasks("/Run", "/TN", Name); err != nil {
 		return err
 	}
-	return healthy(d.Listen, 20*time.Second)
+	if err := healthy(d.Listen, 20*time.Second); err != nil {
+		return fmt.Errorf("%w; the task runs only while %s is signed in to Windows", err, d.Account)
+	}
+	return nil
 }
 func stopTask(d Deployment) error {
 	if err := schtasks("/Change", "/TN", Name, "/DISABLE"); err != nil {

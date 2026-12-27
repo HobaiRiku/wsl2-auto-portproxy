@@ -69,7 +69,16 @@ func Execute(version string) error {
 		}
 		return run()
 	}
-	root.AddCommand(&cobra.Command{Use: "run", Short: "Run in the foreground", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error { return run() }})
+	var background bool
+	runCmd := &cobra.Command{Use: "run", Short: "Run in the foreground", Args: cobra.NoArgs, RunE: func(*cobra.Command, []string) error {
+		if background {
+			windowsservice.DetachConsole()
+		}
+		return run()
+	}}
+	runCmd.Flags().BoolVar(&background, "background", false, "close the console window (set by the scheduled task)")
+	runCmd.Flags().MarkHidden("background")
+	root.AddCommand(runCmd)
 	root.AddCommand(&cobra.Command{Use: "version", Args: cobra.NoArgs, Run: func(cmd *cobra.Command, args []string) { fmt.Fprintln(cmd.OutOrStdout(), buildinfo.String()) }})
 	root.AddCommand(&cobra.Command{Use: "status", Short: "Read live service and proxy status", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		c, err := o.connect(cmd)
@@ -224,7 +233,7 @@ func Execute(version string) error {
 	root.AddCommand(o.portCommand())
 	var account, ownerSID, importConfig string
 	var asService bool
-	install := &cobra.Command{Use: "install", Short: "Run wslpp in the background from boot as the WSL owner account", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	install := &cobra.Command{Use: "install", Short: "Run wslpp in the background while the WSL owner is signed in", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		current, err := user.Current()
 		if err != nil {
 			return err
@@ -264,7 +273,7 @@ func Execute(version string) error {
 		if asService {
 			fmt.Fprintln(cmd.OutOrStdout(), "Installed. Run wslpp start, then verify wslpp status and wslpp doctor under the service account.")
 		} else {
-			fmt.Fprintf(cmd.OutOrStdout(), "Installed and running as %s; it starts with Windows. Web interface: http://%s/\n", account, o.listen)
+			fmt.Fprintf(cmd.OutOrStdout(), "Installed and running as %s; it starts when this account signs in to Windows. Web interface: http://%s/\n", account, o.listen)
 		}
 		return nil
 	}}
@@ -272,7 +281,7 @@ func Execute(version string) error {
 	install.Flags().StringVar(&ownerSID, "owner-sid", "", "expected Windows owner SID (preserved across UAC)")
 	install.Flags().MarkHidden("owner-sid")
 	install.Flags().StringVar(&importConfig, "import-config", "", "import an existing config if the service has none")
-	install.Flags().BoolVar(&asService, "service", false, "install a Windows service instead of a scheduled task (asks for the account password)")
+	install.Flags().BoolVar(&asService, "service", false, "install a Windows service instead of a scheduled task (asks for the account password; not for administrator accounts)")
 	root.AddCommand(install)
 	for _, action := range []string{"start", "stop", "restart", "uninstall", "update"} {
 		root.AddCommand(&cobra.Command{Use: action, Short: action + " the installed background wslpp", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {

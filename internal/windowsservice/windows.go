@@ -142,6 +142,9 @@ func Install(o InstallOptions) (result error) {
 	}
 	var password string
 	if o.Service {
+		if err := checkServiceAccount(o.OwnerSID); err != nil {
+			return err
+		}
 		if password, err = servicePassword(o); err != nil {
 			return err
 		}
@@ -289,6 +292,27 @@ func Install(o InstallOptions) (result error) {
 	return nil
 }
 
+// checkServiceAccount refuses accounts whose services have administrator
+// rights, because wslpp then cannot read WSL. This runs elevated, so the
+// current account is an administrator; other accounts are checked by the
+// service itself, which reports it in its status.
+func checkServiceAccount(owner string) error {
+	current, err := user.Current()
+	if err != nil {
+		return err
+	}
+	if current.Uid != owner {
+		return nil
+	}
+	return errors.New("a Windows service of an administrator account always has administrator rights, and wslpp reads WSL only with standard user rights. Nothing was changed. Use the scheduled task instead: run uninstall if wslpp is installed, then install without --service")
+}
+
+// DetachConsole closes the console window that Windows opens for a background
+// instance.
+func DetachConsole() {
+	windows.NewLazySystemDLL("kernel32.dll").NewProc("FreeConsole").Call()
+}
+
 // servicePassword grants the logon right and reads the account password,
 // checking it the way SCM will so a PIN or a typo fails here.
 func servicePassword(o InstallOptions) (string, error) {
@@ -417,6 +441,9 @@ func Control(action string) error {
 		}
 		return finishUninstall(d, filepath.Join(root(), "deployment.json"), cleanPortRules, removeFirewallRule)
 	case "update":
+		if err := checkServiceAccount(d.OwnerSID); err != nil {
+			return err
+		}
 		return updateDeployment(d, stop, start)
 	default:
 		return fmt.Errorf("unknown service action %q", action)
@@ -473,15 +500,36 @@ func updateDeployment(d Deployment, stop, start func() error) error {
 	if err != nil {
 		return err
 	}
-	if bytes.Equal(next, old) {
+	write := func(program []byte) error { return atomicfile.Write(d.Executable, program, 0700) }
+	replace, restore := func() error { return write(next) }, func() error { return write(old) }
+	current := bytes.Equal(next, old)
+	if d.Mode == modeTask {
+		definition, err := registeredTask()
+		if err != nil {
+			return fmt.Errorf("read the scheduled task: %w", err)
+		}
+		update := taskUpdate{write: write, register: registerDefinition, next: next, old: old, nextTask: utf16File(taskXML(d)), oldTask: definition}
+		replace, restore, current = update.replace, update.restore, update.current()
+	}
+	if current {
 		return nil
 	}
-	return updateBinary(updateOperations{
+	err = updateBinary(updateOperations{
 		stop: stop, start: start,
 		backup:  func() error { return atomicfile.Write(d.Executable+".bak", old, 0700) },
-		replace: func() error { return atomicfile.Write(d.Executable, next, 0700) },
-		restore: func() error { return atomicfile.Write(d.Executable, old, 0700) },
+		replace: replace,
+		restore: restore,
 		cleanup: func() { os.Remove(d.Executable + ".bak") },
 		healthy: func() error { return healthy(d.Listen, 10*time.Second) },
 	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(os.Stderr, "wslpp was updated and is running. Waiting for it to read WSL; this can take a minute.")
+	// The time covers one patient scan, listings included. The old binary is not restored for a
+	// failure: the cause can be WSL itself, and the old version would hide it.
+	if problem := discoveryProblem("http://"+d.Listen, 80*time.Second, 500*time.Millisecond); problem != nil {
+		fmt.Fprintf(os.Stderr, "WARNING: wslpp was updated and is running, but it cannot read WSL, so no ports are forwarded: %v\nRun wslpp status for the current state.\n", problem)
+	}
+	return nil
 }
