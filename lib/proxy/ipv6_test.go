@@ -287,3 +287,43 @@ func TestListenErrorsNameTheCause(t *testing.T) {
 		t.Error("port conflict was relabelled")
 	}
 }
+
+// Several exchanges on one [::] session: a reply must not end the session.
+func TestIPv6UDPSessionSurvivesReplies(t *testing.T) {
+	requireIPv6(t)
+	backend := udpBackend(t)
+	backend.SetDeadline(time.Now().Add(3 * time.Second))
+	p := start(t, &Proxy{Type: "udp", Port: int64(port(backend.LocalAddr())), ListenHost: "::"})
+	conn, err := net.DialUDP("udp6", nil, &net.UDPAddr{IP: net.IPv6loopback, Port: port(p.Addr())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 32)
+	var first string
+	for range 3 {
+		if _, err := conn.Write([]byte("ask")); err != nil {
+			t.Fatal(err)
+		}
+		_, upstream, err := backend.ReadFromUDP(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first == "" {
+			first = upstream.String()
+		}
+		if upstream.String() != first {
+			t.Error("upstream source port changed")
+		}
+		for _, reply := range []string{"one", "two"} {
+			backend.WriteToUDP([]byte(reply), upstream)
+			if n, err := conn.Read(buf); err != nil || string(buf[:n]) != reply {
+				t.Fatalf("got %q, %v, want %q; stats %+v", buf[:n], err, reply, p.Stats())
+			}
+		}
+	}
+	if s := p.Stats(); s.Dropped != 0 || s.Error != "" || s.ActiveConnections != 1 {
+		t.Errorf("stats %+v", s)
+	}
+}

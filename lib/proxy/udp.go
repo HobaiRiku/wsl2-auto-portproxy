@@ -91,9 +91,10 @@ func (r *run) readUDP(buffer, control []byte) (int, *net.UDPAddr, pktinfo, error
 }
 func (r *run) writeUDP(data []byte, s *session) (int, error) {
 	if s.local.valid() {
-		n, _, err := r.packet.WriteMsgUDP(data, controlFormat.build(s.local), s.peer.(*net.UDPAddr))
-		if err == nil {
-			return n, nil
+		// Ignore the count: on Windows, Go reports 0 bytes for a successful
+		// WSASendMsg. A datagram is sent whole or not at all.
+		if _, _, err := r.packet.WriteMsgUDP(data, controlFormat.build(s.local), s.peer.(*net.UDPAddr)); err == nil {
+			return len(data), nil
 		}
 		// The address may be gone; let the OS choose one.
 	}
