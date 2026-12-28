@@ -150,6 +150,28 @@ You may not, depending on what you need:
 - **Windows 11 22H2 or later:** WSL's [mirrored networking mode](https://learn.microsoft.com/en-us/windows/wsl/networking#mirrored-mode-networking) allows direct access from your local network. You may need to allow inbound connections in the Hyper-V firewall.
 - **[WSLHostPatcher](https://github.com/CzBiX/WSLHostPatcher):** a third-party tool that patches `wslhost.exe` to listen on all interfaces, with no separate proxy process. It must be run each time WSL starts, and antivirus software may flag it.
 
+## Code signing policy
+
+wslpp releases are not code-signed yet. We plan to use the free code signing that [SignPath Foundation](https://signpath.org/) offers to open source projects. Until then, you can compare a download with `SHA256SUMS` on the [release page](https://github.com/HobaiRiku/wsl2-auto-portproxy/releases).
+
+Only programs that GitHub Actions builds from the source code in this repository will be signed.
+
+| Role | Members |
+| --- | --- |
+| Committers and reviewers | [HobaiRiku](https://github.com/HobaiRiku) |
+| Approvers, who approve the signing of each release | [HobaiRiku](https://github.com/HobaiRiku) |
+
+Changes proposed by anyone else are reviewed by a committer before they are merged.
+
+### Privacy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+- wslpp has no telemetry, usage statistics or crash reports, and does not check for updates.
+- Its purpose is to relay network traffic between WSL and the devices that connect to the forwarded ports. It does not store or log the content of that traffic or the addresses of these devices. Which ports are forwarded, and to whom, is up to you; see [Security](#security).
+- The web interface is served by wslpp itself, accepts connections only from the same PC, and loads nothing from the internet.
+- The config and logs stay on your PC. The logs contain the ports and addresses that wslpp listens on and forwards to, and error messages.
+
 ## Design notes
 
 See [docs/design](docs/design) (in Chinese) for the architecture plan and implementation status.
