@@ -6,6 +6,7 @@ before:
   hooks:
     - go mod tidy
     - sh -c 'cd ui && corepack pnpm install --frozen-lockfile && corepack pnpm run build'
+    - sh scripts/versioninfo.sh "{{ .Version }}"
 
 builds:
   - id: wslpp

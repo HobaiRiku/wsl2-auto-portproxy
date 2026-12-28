@@ -49,7 +49,7 @@ windows/amd64 \
 windows/arm64
 
 .PHONY: all build run dev tidy fmt fmt-check vet test race check \
-ui-install ui-dev ui-build ui-lint ui-clean \
+ui-install ui-dev ui-build ui-lint ui-clean versioninfo \
 dist dist-clean dist-list clean \
 release release-snapshot release-check print-version
 
@@ -57,7 +57,11 @@ all: ui-build build
 
 # ---- Go --------------------------------------------------------------------
 
-build: ui-build
+# Windows version information (file properties) for wslpp.exe
+versioninfo:
+	sh scripts/versioninfo.sh "$(VERSION)"
+
+build: ui-build versioninfo
 	@mkdir -p $(BUILD_DIR)
 	CGO_ENABLED=0 GOOS=windows GOARCH=$(GOARCH) go build -trimpath -tags embedui -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/$(APP_NAME).exe .
 
@@ -110,7 +114,7 @@ ui-clean:
 
 # ---- Distribution ----------------------------------------------------------
 
-dist: dist-clean ui-build
+dist: dist-clean ui-build versioninfo
 	@mkdir -p $(DIST_DIR)
 	@for target in $(DIST_TARGETS); do \
 os=$${target%/*}; arch=$${target#*/}; \
@@ -135,7 +139,7 @@ dist-list:
 	@for t in $(DIST_TARGETS); do echo "  $$t"; done
 
 clean:
-	rm -rf build $(EMBED_DIR)
+	rm -rf build $(EMBED_DIR) resource_windows_*.syso
 
 # ---- Release (GoReleaser; CI runs `release` on v* tags) ---------------------
 

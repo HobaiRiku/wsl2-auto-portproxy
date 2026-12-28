@@ -72,5 +72,19 @@ jobs:
       - name: Build windows/amd64 and windows/arm64 with embedded UI
         run: make dist
 
+      # The same values Explorer shows in the Details tab.
+      - name: Version information
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem build/dist/wslpp_*_windows_*.exe)
+          if ($files.Count -ne 2) { throw "expected 2 programs, found $($files.Count)" }
+          foreach ($file in $files) {
+            $info = $file.VersionInfo
+            $info | Format-List ProductName, FileDescription, FileVersion, ProductVersion, LegalCopyright, OriginalFilename
+            $version = $file.Name -replace '^wslpp_v?(.+)_windows_[a-z0-9]+\.exe$', '$1'
+            if ($info.ProductName -ne 'wslpp' -or $info.ProductVersion -ne $version) { throw "$($file.Name): wrong product name or version" }
+            foreach ($name in 'FileDescription', 'FileVersion', 'LegalCopyright') { if (-not $info.$name) { throw "$($file.Name): $name is missing" } }
+          }
+
       - name: Lockfiles unchanged
         run: git diff --exit-code -- go.mod go.sum ui/pnpm-lock.yaml
