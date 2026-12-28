@@ -71,9 +71,9 @@ func removeFirewallRule(program string) {
 	systemCommand("netsh.exe", "advfirewall", "firewall", "delete", "rule", "name="+Name, "program="+program).Run()
 }
 
-// running reports whether any process runs the given image, which is how a
-// task's state is checked without parsing localized schtasks output.
-func running(image string) (bool, error) {
+// running reports whether the background instance of the task runs, without
+// parsing localized schtasks output.
+func running(d Deployment) (bool, error) {
 	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return false, err
@@ -81,18 +81,10 @@ func running(image string) (bool, error) {
 	defer windows.CloseHandle(snapshot)
 	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
 	for err = windows.Process32First(snapshot, &entry); err == nil; err = windows.Process32Next(snapshot, &entry) {
-		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), filepath.Base(image)) {
+		if !strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), filepath.Base(d.Executable)) || entry.ProcessID == windows.GetCurrentProcessId() {
 			continue
 		}
-		process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, entry.ProcessID)
-		if err != nil {
-			continue
-		}
-		buf := make([]uint16, windows.MAX_LONG_PATH)
-		size := uint32(len(buf))
-		err = windows.QueryFullProcessImageName(process, 0, &buf[0], &size)
-		windows.CloseHandle(process)
-		if err == nil && strings.EqualFold(windows.UTF16ToString(buf[:size]), image) {
+		if p, ok := readProcess(entry.ProcessID); ok && d.background(p) {
 			return true, nil
 		}
 	}
@@ -100,6 +92,46 @@ func running(image string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+// readProcess returns false when the process has ended or is not accessible.
+func readProcess(id uint32) (process, bool) {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, id)
+	if err != nil {
+		return process{}, false
+	}
+	defer windows.CloseHandle(handle)
+	image := make([]uint16, windows.MAX_LONG_PATH)
+	size := uint32(len(image))
+	if err := windows.QueryFullProcessImageName(handle, 0, &image[0], &size); err != nil {
+		return process{}, false
+	}
+	p := process{image: windows.UTF16ToString(image[:size])}
+	if line, err := commandLine(handle); err == nil {
+		if args, err := windows.DecomposeCommandLine(line); err == nil && len(args) > 0 {
+			p.args, p.readable = args[1:], true
+		}
+	}
+	return p, true
+}
+
+func commandLine(handle windows.Handle) (string, error) {
+	var size uint32
+	err := windows.NtQueryInformationProcess(handle, windows.ProcessCommandLineInformation, nil, 0, &size)
+	if size < uint32(unsafe.Sizeof(windows.NTUnicodeString{})) {
+		return "", fmt.Errorf("read the command line: %w", err)
+	}
+	// Pointers inside the buffer need its alignment.
+	buffer := make([]uintptr, uintptr(size)/unsafe.Sizeof(uintptr(0))+1)
+	if err := windows.NtQueryInformationProcess(handle, windows.ProcessCommandLineInformation, unsafe.Pointer(&buffer[0]), size, &size); err != nil {
+		return "", fmt.Errorf("read the command line: %w", err)
+	}
+	text := (*windows.NTUnicodeString)(unsafe.Pointer(&buffer[0]))
+	if text.Buffer == nil {
+		return "", errors.New("read the command line: it is empty")
+	}
+	// Length is in bytes.
+	return windows.UTF16ToString(unsafe.Slice(text.Buffer, text.Length/2)), nil
 }
 func waitFor(what string, timeout time.Duration, done func() (bool, error)) error {
 	deadline := time.Now().Add(timeout)
@@ -131,28 +163,28 @@ func healthy(listen string, timeout time.Duration) error {
 
 // startTask and stopTask also enable and disable it, so the watchdog
 // repetition neither revives a stopped instance nor skips a started one.
-func startTask(d Deployment) error {
-	if err := schtasks("/Change", "/TN", Name, "/ENABLE"); err != nil {
-		return err
+func startTask(d Deployment) error { return d.task().start() }
+func stopTask(d Deployment) error  { return d.task().stop() }
+
+func (d Deployment) task() taskOperations {
+	command := func(args ...string) func() error { return func() error { return schtasks(args...) } }
+	return taskOperations{
+		enable:  command("/Change", "/TN", Name, "/ENABLE"),
+		disable: command("/Change", "/TN", Name, "/DISABLE"),
+		run:     command("/Run", "/TN", Name),
+		end:     command("/End", "/TN", Name),
+		running: func() (bool, error) { return running(d) },
+		awaitExit: func() error {
+			return waitFor("wslpp to exit", 20*time.Second, func() (bool, error) {
+				ok, err := running(d)
+				return !ok, err
+			})
+		},
+		awaitHealthy: func() error {
+			if err := healthy(d.Listen, 20*time.Second); err != nil {
+				return fmt.Errorf("the background wslpp does not answer: %w; the task runs only while %s is signed in to Windows", err, d.Account)
+			}
+			return nil
+		},
 	}
-	if ok, err := running(d.Executable); err != nil || ok {
-		return err
-	}
-	if err := schtasks("/Run", "/TN", Name); err != nil {
-		return err
-	}
-	if err := healthy(d.Listen, 20*time.Second); err != nil {
-		return fmt.Errorf("%w; the task runs only while %s is signed in to Windows", err, d.Account)
-	}
-	return nil
-}
-func stopTask(d Deployment) error {
-	if err := schtasks("/Change", "/TN", Name, "/DISABLE"); err != nil {
-		return err
-	}
-	schtasks("/End", "/TN", Name) // fails harmlessly when not running
-	return waitFor("wslpp to exit", 20*time.Second, func() (bool, error) {
-		ok, err := running(d.Executable)
-		return !ok, err
-	})
 }

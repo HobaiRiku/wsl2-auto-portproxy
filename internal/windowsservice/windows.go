@@ -345,6 +345,11 @@ func Control(action string) error {
 	if err != nil {
 		return err
 	}
+	// Windows does not delete a program that runs, so refuse before anything
+	// has changed.
+	if exe, err := os.Executable(); action == "uninstall" && (err != nil || strings.EqualFold(exe, d.Executable)) {
+		return errors.Join(err, errors.New("run uninstall from a wslpp.exe outside the installed bin directory, such as the one you installed from; nothing was changed"))
+	}
 	release, err := paths.Lock(root())
 	if err != nil {
 		return err
@@ -406,15 +411,18 @@ func Control(action string) error {
 		if err != nil {
 			return err
 		}
-		if status.State == svc.Running {
-			return nil
-		}
-		if status.State != svc.StartPending {
+		if status.State != svc.Running && status.State != svc.StartPending {
 			if err := s.Start(); err != nil {
 				return err
 			}
 		}
-		return wait(svc.Running)
+		if err := wait(svc.Running); err != nil {
+			return err
+		}
+		if err := healthy(d.Listen, 20*time.Second); err != nil {
+			return fmt.Errorf("the background wslpp does not answer: %w", err)
+		}
+		return nil
 	}
 	switch action {
 	case "start":

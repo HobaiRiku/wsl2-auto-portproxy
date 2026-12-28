@@ -50,6 +50,8 @@ Stop any foreground wslpp with Ctrl+C, then:
 
 `install` creates a scheduled task that runs wslpp under your Windows account, because WSL distributions belong to the user who installed them. **It does not ask for or store your password.** The task runs while you are signed in to Windows, also when the screen is locked. Signing out stops it. It checks every 5 minutes and starts wslpp again if it has exited. A console window can appear briefly at sign-in.
 
+Run `uninstall` and `update` from the folder you unzipped, not with the installed copy: Windows cannot replace or delete a program that is running.
+
 The task has standard user rights, and wslpp does not run WSL commands as administrator. If you start wslpp yourself, use a window that is not run as administrator. Accounts for which Windows runs every program as administrator, such as the built-in Administrator, are not supported.
 
 `install` also adds a Windows Firewall rule that lets other devices reach the forwarded ports. The program goes in `%ProgramData%\wslpp\bin`, and its config and logs in `%ProgramData%\wslpp\data`.
