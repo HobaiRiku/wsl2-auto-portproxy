@@ -510,6 +510,7 @@ func updateDeployment(d Deployment, stop, start func() error) error {
 	}
 	write := func(program []byte) error { return atomicfile.Write(d.Executable, program, 0700) }
 	replace, restore := func() error { return write(next) }, func() error { return write(old) }
+	register := func() error { return nil }
 	current := bytes.Equal(next, old)
 	if d.Mode == modeTask {
 		definition, err := registeredTask()
@@ -518,8 +519,27 @@ func updateDeployment(d Deployment, stop, start func() error) error {
 		}
 		update := taskUpdate{write: write, register: registerDefinition, next: next, old: old, nextTask: utf16File(taskXML(d)), oldTask: definition}
 		replace, restore, current = update.replace, update.restore, update.current()
+		register = func() error { return registerDefinition(update.nextTask) }
 	}
 	if current {
+		serving := func() (bool, error) {
+			if healthy(d.Listen, 5*time.Second) != nil {
+				return false, nil
+			}
+			if d.Mode != modeTask {
+				return true, nil
+			}
+			return running(d)
+		}
+		repaired, err := repairInstance(serving, stop, register, start)
+		if err != nil {
+			return err
+		}
+		if !repaired {
+			fmt.Fprintln(os.Stderr, "This version is already installed and running; nothing was changed.")
+			return nil
+		}
+		reportDiscovery(d, "This version was already installed, but was not running. It was started again.")
 		return nil
 	}
 	err = updateBinary(updateOperations{
@@ -533,11 +553,16 @@ func updateDeployment(d Deployment, stop, start func() error) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "wslpp was updated and is running. Waiting for it to read WSL; this can take a minute.")
+	reportDiscovery(d, "wslpp was updated and is running.")
+	return nil
+}
+
+// reportDiscovery tells what was done, and whether the instance can read WSL.
+func reportDiscovery(d Deployment, done string) {
+	fmt.Fprintln(os.Stderr, done+" Waiting for it to read WSL; this can take a minute.")
 	// The time covers one patient scan, listings included. The old binary is not restored for a
 	// failure: the cause can be WSL itself, and the old version would hide it.
 	if problem := discoveryProblem("http://"+d.Listen, 80*time.Second, 500*time.Millisecond); problem != nil {
-		fmt.Fprintf(os.Stderr, "WARNING: wslpp was updated and is running, but it cannot read WSL, so no ports are forwarded: %v\nRun wslpp status for the current state.\n", problem)
+		fmt.Fprintf(os.Stderr, "WARNING: wslpp is running, but it cannot read WSL, so no ports are forwarded: %v\nRun wslpp status for the current state.\n", problem)
 	}
-	return nil
 }

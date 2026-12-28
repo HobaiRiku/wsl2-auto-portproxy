@@ -99,7 +99,7 @@ Unzip the new version and run this from its folder:
 .\wslpp.exe update
 ```
 
-It replaces the installed program, restarts it, and restores the previous version if the new one does not start properly. Run it while you are signed in to Windows.
+It replaces the installed program, restarts it, and restores the previous version if the new one does not start properly. Run it while you are signed in to Windows. If this version is installed already but not running, `update` sets it up again and starts it.
 
 Earlier 2.0 versions started before sign-in. The update changes the scheduled task, so wslpp now starts when you sign in. If you installed an earlier version with `--service` under an administrator account, run `uninstall` and then `install` without `--service`.
 

@@ -84,3 +84,34 @@ func TestDiscoveryProblem(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdateOfTheSameVersionRepairsAStoppedInstance(t *testing.T) {
+	for _, tc := range []struct {
+		name, fail string
+		serving    bool
+		calls      []string
+	}{
+		{"running", "", true, nil},
+		{"not running", "", false, []string{"stop", "register", "start"}},
+		{"cannot stop", "stop", false, []string{"stop"}},
+		{"cannot register", "register", false, []string{"stop", "register"}},
+		{"cannot start", "start", false, []string{"stop", "register", "start"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			step := func(name string) func() error {
+				return func() error {
+					calls = append(calls, name)
+					if name == tc.fail {
+						return errors.New("injected failure")
+					}
+					return nil
+				}
+			}
+			repaired, err := repairInstance(func() (bool, error) { return tc.serving, nil }, step("stop"), step("register"), step("start"))
+			if !reflect.DeepEqual(calls, tc.calls) || (err != nil) != (tc.fail != "") || repaired != (!tc.serving && tc.fail == "") {
+				t.Errorf("calls %v, repaired %v, err %v", calls, repaired, err)
+			}
+		})
+	}
+}

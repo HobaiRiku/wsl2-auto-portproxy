@@ -92,3 +92,17 @@ func discoveryProblem(address string, timeout, interval time.Duration) error {
 		time.Sleep(interval)
 	}
 }
+
+// repairInstance handles an update to the version that is already installed.
+// Its task can look intact and still never start, so it is registered again.
+func repairInstance(serving func() (bool, error), stop, register, start func() error) (repaired bool, err error) {
+	if ok, err := serving(); err != nil || ok {
+		return false, err
+	}
+	for _, step := range []func() error{stop, register, start} {
+		if err := step(); err != nil {
+			return false, fmt.Errorf("this version is installed but was not running, and could not be started: %w", err)
+		}
+	}
+	return true, nil
+}
