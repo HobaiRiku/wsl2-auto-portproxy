@@ -12,7 +12,7 @@
       <include path="amd64/wslpp.exe" />
       <include path="arm64/wslpp.exe" />
       <for-each>
-        <authenticode-sign hash-algorithm="sha256" description="wslpp" description-url="https://github.com/HobaiRiku/wsl2-auto-portproxy" />
+        <authenticode-sign hash-algorithm="sha256" />
       </for-each>
     </pe-file-set>
   </zip-file>
