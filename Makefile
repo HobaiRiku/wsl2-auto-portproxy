@@ -51,7 +51,7 @@ windows/arm64
 .PHONY: all build run dev tidy fmt fmt-check vet test race check \
 ui-install ui-dev ui-build ui-lint ui-clean versioninfo \
 dist dist-clean dist-list clean \
-release release-snapshot release-check print-version
+release-snapshot release-check print-version
 
 all: ui-build build
 
@@ -141,13 +141,14 @@ dist-list:
 clean:
 	rm -rf build $(EMBED_DIR) resource_windows_*.syso
 
-# ---- Release (GoReleaser; CI runs `release` on v* tags) ---------------------
+# ---- Release (GoReleaser) ---------------------------------------------------
+# A v* tag starts .github/workflows/release.yml, which also signs the programs.
 
-release:
-	goreleaser release --clean
-
+# The same zip files as a release, in dist/release, but not signed.
 release-snapshot:
-	goreleaser release --snapshot --clean
+	goreleaser build --snapshot --clean
+	sh scripts/collect-programs.sh dist/unsigned
+	sh scripts/package.sh "$$(node -p 'require("./dist/metadata.json").version')" dist/unsigned dist/release
 
 release-check:
 	goreleaser check

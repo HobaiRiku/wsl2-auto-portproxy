@@ -1,3 +1,5 @@
+# Only builds the programs. .github/workflows/release.yml signs them, and
+# scripts/package.sh makes the zip files.
 version: 2
 
 project_name: wslpp
@@ -27,28 +29,3 @@ builds:
     goarch:
       - amd64
       - arm64
-
-archives:
-  - id: default
-    ids:
-      - wslpp
-    formats:
-      - zip
-    files:
-      - LICENSE
-      - README.md
-
-checksum:
-  name_template: SHA256SUMS
-
-changelog:
-  use: github
-  sort: asc
-  filters:
-    exclude:
-      - '^docs:'
-      - '^test:'
-      - '^chore:'
-
-release:
-  prerelease: auto

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath does not read this file: after a change, paste it into the
+     project's artifact configuration at app.signpath.io.
+     It describes the "unsigned" artifact of .github/workflows/release.yml.
+     A program with another product name or version is refused. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="wslpp" product-version="${version}">
+      <include path="amd64/wslpp.exe" />
+      <include path="arm64/wslpp.exe" />
+      <for-each>
+        <authenticode-sign hash-algorithm="sha256" description="wslpp" description-url="https://github.com/HobaiRiku/wsl2-auto-portproxy" />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

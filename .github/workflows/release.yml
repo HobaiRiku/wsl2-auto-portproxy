@@ -1,5 +1,12 @@
 name: release
 
+# A v* tag builds, signs with the release certificate and leaves a draft
+# release. A manual run on a branch signs with the test certificate and only
+# keeps the result as a workflow artifact.
+#
+# Needs the secret SIGNPATH_API_TOKEN and the variables
+# SIGNPATH_ORGANIZATION_ID and SIGNPATH_PROJECT_SLUG. Changes to the
+# "unsigned" artifact also need a new .signpath/artifact-configuration.xml.
 on:
   push:
     tags:
@@ -7,7 +14,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
   # Publish only what passes the same checks as CI; the UDP and Windows API
@@ -39,9 +49,12 @@ jobs:
       - name: go test (race)
         run: make race
 
-  goreleaser:
+  build:
     needs: test
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -61,11 +74,129 @@ jobs:
       - name: Enable Corepack
         run: corepack enable
 
-      - name: GoReleaser release
+      # On a tag GoReleaser also checks that the tag matches the commit.
+      - name: Build
         uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: latest
-          args: release --clean
+          args: build --clean ${{ github.ref_type != 'tag' && '--snapshot' || '' }}
+
+      - name: Read the version
+        id: version
+        run: echo "version=$(jq -er .version dist/metadata.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Collect the programs
+        run: sh scripts/collect-programs.sh unsigned
+
+      # SignPath takes the programs from this artifact, not from the workflow.
+      - name: Upload the unsigned programs
+        id: unsigned
+        uses: actions/upload-artifact@v7
+        with:
+          name: unsigned
+          path: unsigned
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    # Someone has to approve a release at app.signpath.io first.
+    timeout-minutes: 330
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Sign with SignPath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ github.ref_type == 'tag' && 'release-signing' || 'test-signing' }}
+          github-artifact-id: ${{ needs.build.outputs.artifact-id }}
+          parameters: |
+            version: ${{ toJSON(needs.build.outputs.version) }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 18000
+          output-artifact-directory: signed
+
+      - name: Upload the signed programs
+        uses: actions/upload-artifact@v7
+        with:
+          name: signed
+          path: signed
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: [build, sign]
+    runs-on: windows-latest
+    steps:
+      - name: Download the signed programs
+        uses: actions/download-artifact@v8
+        with:
+          name: signed
+          path: signed
+
+      - name: Check signature and version
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          RELEASE: ${{ github.ref_type == 'tag' }}
+        run: |
+          foreach ($arch in 'amd64', 'arm64') {
+            $file = Get-Item "signed/$arch/wslpp.exe"
+            $signature = Get-AuthenticodeSignature $file
+            $signature | Format-List Status, StatusMessage, SignerCertificate, TimeStamperCertificate
+            if (-not $signature.SignerCertificate) { throw "$arch is not signed" }
+            if ($signature.Status -eq 'HashMismatch') { throw "$arch was changed after signing" }
+            if ($file.VersionInfo.ProductVersion -ne $env:VERSION) { throw "${arch}: wrong version $($file.VersionInfo.ProductVersion)" }
+            # Windows does not trust the test certificate, so only a release has to be Valid.
+            if ($env:RELEASE -ne 'true') { continue }
+            if ($signature.Status -ne 'Valid') { throw "${arch}: signature is $($signature.Status)" }
+            if ($signature.SignerCertificate.Subject -notmatch 'CN="?SignPath Foundation') { throw "${arch}: unexpected signer" }
+            if (-not $signature.TimeStamperCertificate) { throw "${arch}: no timestamp, the signature would expire with the certificate" }
+          }
+
+  package:
+    needs: [build, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download the signed programs
+        uses: actions/download-artifact@v8
+        with:
+          name: signed
+          path: signed
+
+      - name: Package
+        run: sh scripts/package.sh "$VERSION" signed release
+
+      - name: Upload the packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ github.ref_type == 'tag' && 'release' || 'test-signed' }}
+          path: release
+          if-no-files-found: error
+          retention-days: 7
+
+      # A draft: test the signed programs and write the notes before publishing.
+      - name: Draft the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          case "$VERSION" in
+            *-*) prerelease=--prerelease ;;
+            *) prerelease= ;;
+          esac
+          gh release create "$TAG" --verify-tag --draft $prerelease --title "$TAG" --generate-notes release/*
